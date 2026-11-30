@@ -659,7 +659,7 @@ fn test_native_wheel_scroll_observer_deferred_outside_base_borrow() {
             screen_y: 50.0,
         };
         doc.handle_ui_event(UiEvent::PointerMove(BlitzPointerEvent {
-            id: BlitzPointerId::Mouse,
+            id: BlitzPointerId::MOUSE,
             is_primary: true,
             coords,
             button: MouseEventButton::Main,

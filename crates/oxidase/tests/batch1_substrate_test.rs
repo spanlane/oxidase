@@ -51,7 +51,7 @@ mod native_tests {
 
     fn mk_pe(x: f32, y: f32, buttons: MouseEventButtons) -> BlitzPointerEvent {
         BlitzPointerEvent {
-            id: BlitzPointerId::Mouse,
+            id: BlitzPointerId::MOUSE,
             is_primary: true,
             coords: PointerCoords {
                 page_x: x,

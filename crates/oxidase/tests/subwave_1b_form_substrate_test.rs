@@ -35,7 +35,7 @@ mod native_tests {
 
     fn click_at(doc: &Document, x: f32, y: f32) {
         let down = BlitzPointerEvent {
-            id: BlitzPointerId::Mouse,
+            id: BlitzPointerId::MOUSE,
             is_primary: true,
             coords: PointerCoords {
                 page_x: x,

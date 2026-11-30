@@ -256,10 +256,10 @@ impl Document {
 
                 let Some(kind) = (match &event.data {
                     DomEventData::PointerDown(pe) => {
-                        let pointer_type = match pe.id {
-                            blitz_traits::events::BlitzPointerId::Mouse => "mouse".to_string(),
-                            blitz_traits::events::BlitzPointerId::Pen => "pen".to_string(),
-                            blitz_traits::events::BlitzPointerId::Finger(_) => "touch".to_string(),
+                        let pointer_type = match pe.id.kind() {
+                            blitz_traits::events::PointerKind::Mouse => "mouse".to_string(),
+                            blitz_traits::events::PointerKind::Pen => "pen".to_string(),
+                            blitz_traits::events::PointerKind::Finger => "touch".to_string(),
                         };
                         if let Ok(mut st) = click_state.try_borrow_mut() {
                             if pe.button == blitz_traits::events::MouseEventButton::Main {

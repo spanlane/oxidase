@@ -106,7 +106,11 @@ mod tests {
             local: blitz_dom::LocalName::from(name),
         };
         let attr = |name: &'static str, value: &str| blitz_dom::Attribute {
-            name: qual_name(name),
+            name: blitz_dom::QualName {
+                prefix: None,
+                ns: blitz_dom::ns!(),
+                local: blitz_dom::LocalName::from(name),
+            },
             value: value.to_string(),
         };
 
@@ -704,7 +708,7 @@ mod tests {
             let el = mutator.create_element(
                 QualName::new(None, ns!(html), local_name!("div")),
                 vec![blitz_dom::Attribute {
-                    name: QualName::new(None, ns!(html), local_name!("id")),
+                    name: QualName::new(None, ns!(), local_name!("id")),
                     value: "attr-test-box".to_string(),
                 }],
             );
@@ -939,7 +943,7 @@ mod tests {
         .expect("observe_pointer_move must succeed");
 
         let mk_pe = |x: f32, y: f32, buttons: MouseEventButtons| BlitzPointerEvent {
-            id: BlitzPointerId::Mouse,
+            id: BlitzPointerId::MOUSE,
             is_primary: true,
             coords: PointerCoords {
                 page_x: x,
@@ -973,7 +977,7 @@ mod tests {
             toast_id,
         ));
         let pid = extract_pointer_id(&down_data_toast);
-        assert_eq!(pid, 1);
+        assert_eq!(pid, 0);
         assert!(!is_interactive_button_target(&down_data_toast));
 
         // Nested span inside <button> must be detected as interactive button target

@@ -833,7 +833,7 @@ fn test_live_blitz_input_capture_pointer_and_keyboard() {
 
         // 1. Send live OS pointer down on outside button area (320.0, 320.0)
         let ptr_event = BlitzPointerEvent {
-            id: BlitzPointerId::Mouse,
+            id: BlitzPointerId::MOUSE,
             is_primary: true,
             coords: PointerCoords {
                 page_x: 320.0,
@@ -2176,7 +2176,7 @@ fn build_scroll_fixture(ctx: &TestContext) -> blitz_dom::NodeId {
 
 fn capture_hook_test_pointer(x: f32, y: f32) -> BlitzPointerEvent {
     BlitzPointerEvent {
-        id: BlitzPointerId::Mouse,
+        id: BlitzPointerId::MOUSE,
         is_primary: true,
         coords: PointerCoords {
             page_x: x,

@@ -447,14 +447,14 @@ mod native_tests {
 
             // 2. Live mouse PointerDown + PointerUp -> Click pair must emit PointerDown ONCE (deduplicating Click)
             doc.handle_ui_event(UiEvent::PointerDown(make_pointer_event(
-                BlitzPointerId::Mouse,
+                BlitzPointerId::MOUSE,
                 MouseEventButton::Main,
                 MouseEventButtons::Primary,
                 340.0,
                 340.0,
             )));
             doc.handle_ui_event(UiEvent::PointerUp(make_pointer_event(
-                BlitzPointerId::Mouse,
+                BlitzPointerId::MOUSE,
                 MouseEventButton::Main,
                 MouseEventButtons::None,
                 340.0,
@@ -497,7 +497,7 @@ mod native_tests {
 
             // 5. Touch tap (< 10px) via live Blitz Finger PointerDown + PointerUp -> emits DismissEvent::Click
             doc.handle_ui_event(UiEvent::PointerDown(make_pointer_event(
-                BlitzPointerId::Finger(1),
+                BlitzPointerId::finger(1),
                 MouseEventButton::Main,
                 MouseEventButtons::Primary,
                 340.0,
@@ -505,7 +505,7 @@ mod native_tests {
             )));
             assert_eq!(events.borrow().len(), 1);
             doc.handle_ui_event(UiEvent::PointerUp(make_pointer_event(
-                BlitzPointerId::Finger(1),
+                BlitzPointerId::finger(1),
                 MouseEventButton::Main,
                 MouseEventButtons::None,
                 343.0,
@@ -719,7 +719,7 @@ mod native_tests {
         let base_rc = Rc::new(RefCell::new(base_doc));
 
         let input_pe = make_pointer_event(
-            BlitzPointerId::Mouse,
+            BlitzPointerId::MOUSE,
             MouseEventButton::Main,
             MouseEventButtons::Primary,
             50.0,
@@ -743,7 +743,7 @@ mod native_tests {
 
         // First press on label at (10.0, 10.0)
         let label_pe1 = make_pointer_event(
-            BlitzPointerId::Mouse,
+            BlitzPointerId::MOUSE,
             MouseEventButton::Main,
             MouseEventButtons::Primary,
             10.0,
@@ -770,7 +770,7 @@ mod native_tests {
         // Wait > 50us so second distinct click increments detail to 2
         std::thread::sleep(Duration::from_micros(120));
         let label_pe2 = make_pointer_event(
-            BlitzPointerId::Mouse,
+            BlitzPointerId::MOUSE,
             MouseEventButton::Main,
             MouseEventButtons::Primary,
             11.0,
@@ -789,7 +789,7 @@ mod native_tests {
         let right_click = dioxus::prelude::MouseData::new(
             dioxus_native::NativePointerData::with_target(
                 make_pointer_event(
-                    BlitzPointerId::Mouse,
+                    BlitzPointerId::MOUSE,
                     MouseEventButton::Secondary,
                     MouseEventButtons::Secondary,
                     11.0,

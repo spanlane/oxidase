@@ -532,11 +532,21 @@ impl Element {
         match &self.target {
             #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
             ElementTarget::Native { doc, node_id } => {
+                let Some(pid) = blitz_traits::events::BlitzPointerId::from_i32(pointer_id) else {
+                    return Err(HostError::Unsupported(format!(
+                        "Invalid pointerId: {pointer_id}"
+                    )));
+                };
                 let mut base = doc.try_borrow_mut().map_err(|_| {
                     HostError::Unsupported("Native document is currently borrowed".into())
                 })?;
-                base.set_pointer_capture(*node_id, pointer_id)
-                    .map_err(|err| HostError::Unsupported(err.to_string()))
+                if base.set_pointer_capture(*node_id, pid) {
+                    Ok(())
+                } else {
+                    Err(HostError::Unsupported(
+                        "Failed to execute pointer capture on a disconnected node.".into(),
+                    ))
+                }
             }
             #[cfg(target_arch = "wasm32")]
             ElementTarget::Web(el) => el.set_pointer_capture(pointer_id).map_err(|err| {
@@ -561,11 +571,16 @@ impl Element {
         match &self.target {
             #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
             ElementTarget::Native { doc, node_id } => {
+                let Some(pid) = blitz_traits::events::BlitzPointerId::from_i32(pointer_id) else {
+                    return Err(HostError::Unsupported(format!(
+                        "Invalid pointerId: {pointer_id}"
+                    )));
+                };
                 let mut base = doc.try_borrow_mut().map_err(|_| {
                     HostError::Unsupported("Native document is currently borrowed".into())
                 })?;
-                base.release_pointer_capture(*node_id, pointer_id)
-                    .map_err(|err| HostError::Unsupported(err.to_string()))
+                let _ = base.release_pointer_capture(pid, Some(*node_id));
+                Ok(())
             }
             #[cfg(target_arch = "wasm32")]
             ElementTarget::Web(el) => el.release_pointer_capture(pointer_id).map_err(|err| {
@@ -589,10 +604,13 @@ impl Element {
         let _ = pointer_id;
         match &self.target {
             #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
-            ElementTarget::Native { doc, node_id } => doc
-                .try_borrow()
-                .map(|b| b.has_pointer_capture(*node_id, pointer_id))
-                .unwrap_or(false),
+            ElementTarget::Native { doc, node_id } => {
+                blitz_traits::events::BlitzPointerId::from_i32(pointer_id).is_some_and(|pid| {
+                    doc.try_borrow()
+                        .map(|b| b.has_pointer_capture(*node_id, pid))
+                        .unwrap_or(false)
+                })
+            }
             #[cfg(target_arch = "wasm32")]
             ElementTarget::Web(el) => el.has_pointer_capture(pointer_id),
             ElementTarget::Mounted(_) => false,
@@ -1651,7 +1669,7 @@ pub fn extract_pointer_id(evt: &dioxus::prelude::PointerData) -> i32 {
     }
     #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
     if let Some(native_event) = evt.downcast::<dioxus_native::NativePointerData>() {
-        return native_event.inner().id.to_dom_pointer_id();
+        return native_event.inner().id.as_i32();
     }
     evt.pointer_id()
 }
