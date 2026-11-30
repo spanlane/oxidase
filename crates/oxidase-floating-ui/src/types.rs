@@ -180,8 +180,8 @@ pub trait Platform<Element: Clone + 'static, Window: Clone + 'static>: Debug {
 /// as defined in the Phase 6 feature ledger.
 ///
 /// Unlike [`Platform<Element, Window>`], which operates on concrete host DOM handles, `FloatingPlatform`
-/// operates across framework boundaries using element IDs (`&str`). Both [`WebFloatingPlatform`][crate::platform::WebFloatingPlatform]
-/// and [`NativeFloatingPlatform`][crate::platform::NativeFloatingPlatform] implement `FloatingPlatform` as their
+/// operates across framework boundaries using element IDs (`&str`). Both `WebFloatingPlatform`
+/// and `NativeFloatingPlatform` implement `FloatingPlatform` as their
 /// primary substrate contract, while also implementing `Platform` to bridge directly into the pure positioning engine.
 pub trait FloatingPlatform: Debug {
     /// Measures bounding client rects for reference and floating elements.

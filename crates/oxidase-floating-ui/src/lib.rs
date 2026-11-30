@@ -24,6 +24,6 @@ pub use error::*;
 pub use geometry::*;
 #[cfg(target_arch = "wasm32")]
 pub use platform::web::*;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
 pub use platform::native::*;
 pub use types::*;
