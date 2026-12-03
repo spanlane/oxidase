@@ -5,20 +5,21 @@
 <h1 align="center">oxidase</h1>
 
 <p align="center">
-  <strong>TypeScript and JavaScript interop for Dioxus.</strong>
+  <strong>Unified platform runtime providing a single, consistent interface across Dioxus Web and Blitz Native.</strong>
 </p>
 
 <p align="center">
   <a href="https://crates.io/crates/oxidase"><img src="https://img.shields.io/crates/v/oxidase.svg" alt="Crates.io" /></a>
   <a href="https://docs.rs/oxidase"><img src="https://docs.rs/oxidase/badge.svg" alt="docs.rs" /></a>
-  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License" /></a>
+  <a href="https://github.com/techton7/oxidase/blob/main/LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License" /></a>
 </p>
 
 ---
 
-`oxidase` is a compile-time FFI binding generator and runtime engine for [Dioxus](https://dioxuslabs.com). It transforms standard TypeScript and JavaScript files into strongly-typed synchronous Rust commands, asynchronous RPC queries, and leak-free RAII reactive watchers.
+`oxidase` provides a single, consistent Rust platform interface for [Dioxus](https://dioxuslabs.com) applications across both **Web (`wasm32`)** and **Blitz Native (`dioxus-native`)**—letting component libraries and apps interact with the host environment once without branching per target.
 
-AST parsing, type stripping, and bundling are executed entirely in-memory using a Rust-native [SWC](https://swc.rs) engine—**requiring zero external toolchains (no Node.js, npm, or Bun)** in either local development or CI/CD pipelines.
+- **One Host Interface Across Web & Native** ([modules](#cross-host-runtime-modules-native-feature--workspace-crates)): Unified APIs for DOM access/observers, viewport geometry, scrolling, floating positioning, frame scheduling, and app bootstrap (`#[oxidase::main]`), backed by `web-sys` on Web and `blitz-dom` on Native.
+- **Zero-Node Compile-Time TS/JS Interop (`bind_js!`)**: When direct browser JS/TS bindings are needed, transforms `.ts`/`.js` files into strongly-typed Rust commands, async queries, and RAII reactive watchers (`use_watcher`) entirely in-memory via Rust-native [SWC](https://swc.rs)—with zero Node.js, npm, or Bun.
 
 ---
 
@@ -39,7 +40,8 @@ AST parsing, type stripping, and bundling are executed entirely in-memory using 
 8. [Type System & Serialization Contract](#type-system--serialization-contract)
 9. [Error Taxonomy & Diagnostic Handling](#error-taxonomy--diagnostic-handling)
 10. [Headless Testing & Drop Safety](#headless-testing--drop-safety)
-11. [License](#license)
+11. [Cross-Host Runtime Modules, Native Feature & Workspace Crates](#cross-host-runtime-modules-native-feature--workspace-crates)
+12. [License](#license)
 
 ---
 
@@ -317,7 +319,7 @@ pub fn ResizableBox() -> Element {
 
 The procedural macro classifies each exported function using a strict **3-Tier Precedence Hierarchy**:
 
-```
+```text
 Tier 1: Macro Invocation Attributes (#[command], #[query], #[watcher])
    │ (Overrides everything)
    ▼
@@ -561,7 +563,7 @@ To guarantee predictable runtime behavior and avoid hidden build-pipeline depend
 
 ## Runtime Architecture & Fault Tolerance
 
-```
+```text
 ┌────────────────────────────────────────────────────────┐
 │              Compile-Time (Proc Macro)                 │
 │  "dom.ts" ──► [swc_core AST] ──► [Type Stripper]       │
@@ -796,12 +798,47 @@ While `oxidase` is architected as **TypeScript-first** for zero-cost compile-tim
 
 ---
 
+## Cross-Host Runtime Modules, Native Feature & Workspace Crates
+
+Beyond `bind_js!` and `use_watcher`, `oxidase` exposes a unified cross-host runtime surface spanning Web (`wasm32`) and Native (`blitz-dom` / `dioxus-native`) targets.
+
+### Workspace Crates
+
+| Crate | Purpose |
+| :--- | :--- |
+| [`oxidase`](https://github.com/techton7/oxidase/tree/main/crates/oxidase) | Core runtime engine, `bind_js!`/`#[oxidase::main]` re-exports, and cross-host DOM/window/scroll/floating/frame/launch modules. |
+| [`oxidase-macro`](https://github.com/techton7/oxidase/tree/main/crates/oxidase-macro) | Procedural macro engine powering `bind_js!` and `#[oxidase::main]`. |
+| [`oxidase-floating-ui`](https://github.com/techton7/oxidase/tree/main/crates/oxidase-floating-ui) | Pure Rust geometric positioning engine (Floating UI port) providing 12 placement calculations, overflow detection, positioning middlewares, and the host-neutral `FloatingPlatform` contract (with optional `native` feature for `blitz-dom`). |
+
+### Feature Flags
+
+- `default = []`: Compiles for Web (`wasm32`) using `web-sys`/`js-sys`/`wasm-bindgen`, or headless mock backends on non-`wasm32` targets for unit testing.
+- `native`: Enables the native desktop backend on non-`wasm32` targets (`blitz-dom`, `blitz-shell`, `blitz-traits`, `anyrender_vello`, `dioxus-native`, and `oxidase-floating-ui/native`).
+
+```toml
+[dependencies]
+oxidase = { version = "0.4.11", features = ["native"] }
+```
+
+### Exported Runtime Modules
+
+| Module | Key Exports | Responsibility |
+| :--- | :--- | :--- |
+| `oxidase::dom` | `document()`, `Document`, `Element`, `FocusOptions`, `observer`, `modal_shield`, `scroll_lock`, `Rect` | Synchronous cross-platform DOM access, element focus/geometry, modal shielding, and scroll locking across Web (`wasm32`) and Native (`blitz-dom`). |
+| `oxidase::window` | `window()`, `Window` | Ambient viewport handle providing `inner_size()`, `inner_width()`, `inner_height()`, and viewport scroll operations. |
+| `oxidase::scroll` | `Scrollable` | Shared scrolling trait (`scroll_x`, `scroll_y`, `scroll_to`, `scroll_by`) implemented for `Window` and `Element`. |
+| `oxidase::floating` | `HostFloatingPlatform` | Cross-host Floating UI platform adapter unifying Web (`web-sys`) and Native (`blitz-dom`) backends on top of `oxidase-floating-ui`. |
+| `oxidase::frame` | `use_frame`, `next_frame`, `FrameInfo`, `start_frame_loop`, `request_next_frame`, `set_host_redraw_requester`, `step_hosted_frame`, `tick` | Platform-normalized frame scheduling backed by browser `requestAnimationFrame`, hosted native VSync (`WindowEvent::RedrawRequested`), or manual headless ticking. |
+| `oxidase::launch` | `launch`, `launch_hosted`, `#[oxidase::main]`, `HostedRootWrapper`, `ensure_document_context`, `bind_host_redraw_requester`, `step_hosted_frame` | Application launch bootstrap providing ambient cross-platform `Document` context and hosted native VSync frame-loop wiring. |
+
+---
+
 ## License
 
 Dual-licensed under either of:
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](LICENSE-MIT))
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/techton7/oxidase/blob/main/LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](https://github.com/techton7/oxidase/blob/main/LICENSE-MIT))
 
 at your option.
 

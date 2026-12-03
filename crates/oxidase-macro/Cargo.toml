@@ -4,9 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/oxidase-macro"
 authors.workspace = true
 description = "Procedural macro engine for oxidase FFI bridge"
 readme = "../../README.md"
+exclude = [".github/**", "release-plz.toml"]
 
 [lib]
 proc-macro = true
