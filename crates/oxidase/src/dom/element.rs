@@ -1653,8 +1653,7 @@ fn ensure_native_text_input_initialized(
         return true;
     }
     if matches!(&*el.name.local, "input" | "textarea") {
-        let now = base.last_animation_time();
-        base.resolve(now);
+        base.resolve_layout_for_measurement();
     }
     base.get_node(node_id)
         .and_then(|n| n.element_data())

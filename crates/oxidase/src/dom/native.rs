@@ -61,19 +61,6 @@ fn lookup_node_id(base: &BaseDocument, id: &str) -> Option<blitz_dom::NodeId> {
         })
 }
 
-fn prune_measurement_animation_events(
-    base: &mut BaseDocument,
-    prev_anim_len: usize,
-    node_id: blitz_dom::NodeId,
-) {
-    let mut idx = 0usize;
-    base.pending_animation_events.retain(|ev| {
-        let keep = idx < prev_anim_len || ev.node_id != node_id;
-        idx += 1;
-        keep
-    });
-}
-
 impl Document {
     /// Returns the active native Blitz document if available in current thread or Dioxus context.
     pub fn current() -> Option<Self> {
@@ -621,7 +608,6 @@ impl Document {
             return None;
         }
 
-        let prev_anim_len = base.pending_animation_events.len();
         let prev_style_attr = base.get_node(node_id).and_then(|n| {
             n.element_data().and_then(|el| {
                 el.attrs
@@ -643,34 +629,34 @@ impl Document {
             None
         };
 
-        let now = base.last_animation_time();
-
         if let Some(ref saved_block) = prev_direct_style_block {
-            base.set_style_property(node_id, "transition", "none");
-            base.set_style_property(node_id, "height", "auto");
-            base.resolve(now);
+            let measured = base.with_node_animations_suspended(node_id, |base| {
+                base.set_style_property(node_id, "transition", "none");
+                base.set_style_property(node_id, "height", "auto");
+                base.resolve_layout_for_measurement();
 
-            let measured = base
-                .get_node(node_id)
-                .map(|n| n.unrounded_layout().size.height as f64)
-                .unwrap_or(0.0);
+                let measured = base
+                    .get_node(node_id)
+                    .map(|n| n.unrounded_layout().size.height as f64)
+                    .unwrap_or(0.0);
 
-            if let Some(node) = base.get_node_mut(node_id) {
-                if let Some(el) = node.element_data_mut() {
-                    el.style_attribute = Some(saved_block.clone());
+                if let Some(node) = base.get_node_mut(node_id) {
+                    if let Some(el) = node.element_data_mut() {
+                        el.style_attribute = Some(saved_block.clone());
+                    }
+                    node.set_restyle_hint(blitz_dom::RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
                 }
-                node.set_restyle_hint(blitz_dom::RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
-            }
-            base.set_style_property(node_id, "transition", "none");
-            base.resolve(now);
+                base.set_style_property(node_id, "transition", "none");
+                base.resolve_layout_for_measurement();
 
-            if let Some(node) = base.get_node_mut(node_id) {
-                if let Some(el) = node.element_data_mut() {
-                    el.style_attribute = Some(saved_block.clone());
+                if let Some(node) = base.get_node_mut(node_id) {
+                    if let Some(el) = node.element_data_mut() {
+                        el.style_attribute = Some(saved_block.clone());
+                    }
+                    node.set_restyle_hint(blitz_dom::RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
                 }
-                node.set_restyle_hint(blitz_dom::RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
-            }
-            prune_measurement_animation_events(&mut base, prev_anim_len, node_id);
+                measured
+            });
             return (measured > 0.0).then_some(measured);
         }
 
@@ -690,33 +676,36 @@ impl Document {
         } else {
             format!("{prev_css}; transition: none; height: auto;")
         };
-        base.mutate()
-            .set_attribute(node_id, style_qname.clone(), &auto_css);
-        base.resolve(now);
-
-        let measured = base
-            .get_node(node_id)
-            .map(|n| n.unrounded_layout().size.height as f64)
-            .unwrap_or(0.0);
-
         let restore_no_transition_css = if prev_css.is_empty() {
             "transition: none;".to_string()
         } else {
             format!("{prev_css}; transition: none;")
         };
-        base.mutate()
-            .set_attribute(node_id, style_qname.clone(), &restore_no_transition_css);
-        base.resolve(now);
 
-        match prev_style_attr {
-            Some((qname, exact_val)) => {
-                base.mutate().set_attribute(node_id, qname, &exact_val);
+        let measured = base.with_node_animations_suspended(node_id, |base| {
+            base.mutate()
+                .set_attribute(node_id, style_qname.clone(), &auto_css);
+            base.resolve_layout_for_measurement();
+
+            let measured = base
+                .get_node(node_id)
+                .map(|n| n.unrounded_layout().size.height as f64)
+                .unwrap_or(0.0);
+
+            base.mutate()
+                .set_attribute(node_id, style_qname.clone(), &restore_no_transition_css);
+            base.resolve_layout_for_measurement();
+
+            match prev_style_attr {
+                Some((qname, exact_val)) => {
+                    base.mutate().set_attribute(node_id, qname, &exact_val);
+                }
+                None => {
+                    base.mutate().clear_attribute(node_id, style_qname);
+                }
             }
-            None => {
-                base.mutate().clear_attribute(node_id, style_qname);
-            }
-        }
-        prune_measurement_animation_events(&mut base, prev_anim_len, node_id);
+            measured
+        });
 
         (measured > 0.0).then_some(measured)
     }
@@ -745,7 +734,6 @@ impl Document {
             return None;
         }
 
-        let prev_anim_len = base.pending_animation_events.len();
         let prev_style_attr = base.get_node(node_id).and_then(|n| {
             n.element_data().and_then(|el| {
                 el.attrs
@@ -767,36 +755,28 @@ impl Document {
             None
         };
 
-        let had_active =
-            base.node_has_active_animations(node_id) || base.node_has_active_transitions(node_id);
-        let now = base.last_animation_time();
-
         if let Some(ref saved_block) = prev_direct_style_block {
-            base.set_style_property(node_id, "transition", "none");
-            base.set_style_property(node_id, "animation", "none");
-            base.resolve(now);
-            if had_active {
+            let measured = base.with_node_animations_suspended(node_id, |base| {
+                base.set_style_property(node_id, "transition", "none");
+                base.set_style_property(node_id, "animation", "none");
+                base.resolve_layout_for_measurement();
+
+                let measured = base
+                    .get_node(node_id)
+                    .map(|n| {
+                        let s = n.unrounded_layout().size;
+                        (s.width as f64, s.height as f64)
+                    })
+                    .unwrap_or((0.0, 0.0));
+
                 if let Some(node) = base.get_node_mut(node_id) {
-                    node.set_restyle_hint(blitz_dom::RestyleHint::RESTYLE_SELF);
+                    if let Some(el) = node.element_data_mut() {
+                        el.style_attribute = Some(saved_block.clone());
+                    }
+                    node.set_restyle_hint(blitz_dom::RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
                 }
-                base.resolve(now);
-            }
-
-            let measured = base
-                .get_node(node_id)
-                .map(|n| {
-                    let s = n.unrounded_layout().size;
-                    (s.width as f64, s.height as f64)
-                })
-                .unwrap_or((0.0, 0.0));
-
-            if let Some(node) = base.get_node_mut(node_id) {
-                if let Some(el) = node.element_data_mut() {
-                    el.style_attribute = Some(saved_block.clone());
-                }
-                node.set_restyle_hint(blitz_dom::RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
-            }
-            prune_measurement_animation_events(&mut base, prev_anim_len, node_id);
+                measured
+            });
             return (measured.0 > 0.0 || measured.1 > 0.0).then_some(measured);
         }
 
@@ -816,33 +796,30 @@ impl Document {
         } else {
             format!("{prev_css}; transition: none; animation: none;")
         };
-        base.mutate()
-            .set_attribute(node_id, style_qname.clone(), &no_anim_css);
-        base.resolve(now);
-        if had_active {
-            if let Some(node) = base.get_node_mut(node_id) {
-                node.set_restyle_hint(blitz_dom::RestyleHint::RESTYLE_SELF);
-            }
-            base.resolve(now);
-        }
 
-        let measured = base
-            .get_node(node_id)
-            .map(|n| {
-                let s = n.unrounded_layout().size;
-                (s.width as f64, s.height as f64)
-            })
-            .unwrap_or((0.0, 0.0));
+        let measured = base.with_node_animations_suspended(node_id, |base| {
+            base.mutate()
+                .set_attribute(node_id, style_qname.clone(), &no_anim_css);
+            base.resolve_layout_for_measurement();
 
-        match prev_style_attr {
-            Some((qname, exact_val)) => {
-                base.mutate().set_attribute(node_id, qname, &exact_val);
+            let measured = base
+                .get_node(node_id)
+                .map(|n| {
+                    let s = n.unrounded_layout().size;
+                    (s.width as f64, s.height as f64)
+                })
+                .unwrap_or((0.0, 0.0));
+
+            match prev_style_attr {
+                Some((qname, exact_val)) => {
+                    base.mutate().set_attribute(node_id, qname, &exact_val);
+                }
+                None => {
+                    base.mutate().clear_attribute(node_id, style_qname);
+                }
             }
-            None => {
-                base.mutate().clear_attribute(node_id, style_qname);
-            }
-        }
-        prune_measurement_animation_events(&mut base, prev_anim_len, node_id);
+            measured
+        });
 
         (measured.0 > 0.0 || measured.1 > 0.0).then_some(measured)
     }
