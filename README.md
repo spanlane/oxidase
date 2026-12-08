@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/techton7/oxidase/main/assets/icon.svg" alt="oxidase logo" width="160" height="160" />
+  <img src="https://raw.githubusercontent.com/spanlane/oxidase/main/assets/icon.svg" alt="oxidase logo" width="160" height="160" />
 </p>
 
 <h1 align="center">oxidase</h1>
@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://crates.io/crates/oxidase"><img src="https://img.shields.io/crates/v/oxidase.svg" alt="Crates.io" /></a>
   <a href="https://docs.rs/oxidase"><img src="https://docs.rs/oxidase/badge.svg" alt="docs.rs" /></a>
-  <a href="https://github.com/techton7/oxidase/blob/main/LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License" /></a>
+  <a href="https://github.com/spanlane/oxidase/blob/main/LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License" /></a>
 </p>
 
 ---
@@ -806,9 +806,9 @@ Beyond `bind_js!` and `use_watcher`, `oxidase` exposes a unified cross-host runt
 
 | Crate | Purpose |
 | :--- | :--- |
-| [`oxidase`](https://github.com/techton7/oxidase/tree/main/crates/oxidase) | Core runtime engine, `bind_js!`/`#[oxidase::main]` re-exports, and cross-host DOM/window/scroll/floating/frame/launch modules. |
-| [`oxidase-macro`](https://github.com/techton7/oxidase/tree/main/crates/oxidase-macro) | Procedural macro engine powering `bind_js!` and `#[oxidase::main]`. |
-| [`oxidase-floating-ui`](https://github.com/techton7/oxidase/tree/main/crates/oxidase-floating-ui) | Pure Rust geometric positioning engine (Floating UI port) providing 12 placement calculations, overflow detection, positioning middlewares, and the host-neutral `FloatingPlatform` contract (with optional `native` feature for `blitz-dom`). |
+| [`oxidase`](https://github.com/spanlane/oxidase/tree/main/crates/oxidase) | Core runtime engine, `bind_js!`/`#[oxidase::main]` re-exports, and cross-host DOM/window/scroll/floating/frame/launch modules. |
+| [`oxidase-macro`](https://github.com/spanlane/oxidase/tree/main/crates/oxidase-macro) | Procedural macro engine powering `bind_js!` and `#[oxidase::main]`. |
+| [`oxidase-floating-ui`](https://github.com/spanlane/oxidase/tree/main/crates/oxidase-floating-ui) | Pure Rust geometric positioning engine (Floating UI port) providing 12 placement calculations, overflow detection, positioning middlewares, and the host-neutral `FloatingPlatform` contract (with optional `native` feature for `blitz-dom`). |
 
 ### Feature Flags
 
@@ -837,8 +837,8 @@ oxidase = { version = "0.4.11", features = ["native"] }
 
 Dual-licensed under either of:
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/techton7/oxidase/blob/main/LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](https://github.com/techton7/oxidase/blob/main/LICENSE-MIT))
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/spanlane/oxidase/blob/main/LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](https://github.com/spanlane/oxidase/blob/main/LICENSE-MIT))
 
 at your option.
 
@@ -846,5 +846,5 @@ at your option.
 
 ## Contributing
 
-Issues and pull requests are warmly welcome! If you encounter any bugs, have feature requests, or wish to contribute improvements, feel free to open an issue or submit a pull request on [GitHub](https://github.com/techton7/oxidase).
+Issues and pull requests are warmly welcome! If you encounter any bugs, have feature requests, or wish to contribute improvements, feel free to open an issue or submit a pull request on [GitHub](https://github.com/spanlane/oxidase).
 
