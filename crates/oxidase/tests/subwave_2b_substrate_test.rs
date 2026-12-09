@@ -275,27 +275,38 @@ fn test_native_measure_without_animation_uses_last_animation_time_and_preserves_
         .expect("measure_without_animation must return dimensions");
     assert_eq!(dims, (120.0, 60.0));
 
+    {
+        let base = base_doc.borrow();
+        assert_eq!(
+            base.last_animation_time(),
+            42.0,
+            "measure_without_animation must reuse base.last_animation_time() rather than wallclock time"
+        );
+        assert_eq!(
+            base.pending_animation_events.len(),
+            prev_anim_len,
+            "resolve_layout_for_measurement must not queue pending_animation_events during measurement"
+        );
+    }
+
+    // Subsequent frame resolve emits the unrelated node's deferred AnimationCancel without spurious events for the measured node.
+    doc.resolve(42.0);
     let base = base_doc.borrow();
-    assert_eq!(
-        base.last_animation_time(),
-        42.0,
-        "measure_without_animation must reuse base.last_animation_time() rather than wallclock time"
-    );
     assert!(
         base.pending_animation_events.len() > prev_anim_len,
-        "unrelated node's newly queued animation event must be preserved"
+        "unrelated node's deferred animation event must be emitted on the next resolve"
     );
     assert!(
         base.pending_animation_events[prev_anim_len..].iter().any(
             |ev| ev.node_id == other_id && matches!(ev.event, DomEventData::AnimationCancel(_))
         ),
-        "unrelated node's AnimationCancel event added during measurement resolve must be kept"
+        "unrelated node's AnimationCancel event must be emitted on subsequent resolve"
     );
     assert!(
         !base.pending_animation_events[prev_anim_len..]
             .iter()
             .any(|ev| ev.node_id == measured_id),
-        "events queued for measured node during measurement probe must be pruned"
+        "measurement probe must not emit spurious events for measured node on subsequent resolve"
     );
 }
 
