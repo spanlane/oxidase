@@ -1248,6 +1248,12 @@ pub(crate) fn observe_transition_lifecycle(
                 {
                     return;
                 }
+                if !event.pseudo_element().is_empty() {
+                    return;
+                }
+                if element_has_running_animations(&listener_target) == Some(true) {
+                    return;
+                }
                 let cb: Option<LifecycleCallback> = cb_end
                     .try_borrow_mut()
                     .ok()
@@ -1276,6 +1282,9 @@ pub(crate) fn observe_transition_lifecycle(
                     .target()
                     .is_none_or(|target| target != listener_target.clone().into())
                 {
+                    return;
+                }
+                if !event.pseudo_element().is_empty() {
                     return;
                 }
                 if element_has_running_animations(&listener_target) == Some(true) {
@@ -1312,6 +1321,12 @@ pub(crate) fn observe_transition_lifecycle(
                 {
                     return;
                 }
+                if !event.pseudo_element().is_empty() {
+                    return;
+                }
+                if element_has_running_animations(&listener_target) == Some(true) {
+                    return;
+                }
                 let cb: Option<LifecycleCallback> = cb_trans_end
                     .try_borrow_mut()
                     .ok()
@@ -1344,6 +1359,9 @@ pub(crate) fn observe_transition_lifecycle(
                     .target()
                     .is_none_or(|target| target != listener_target.clone().into())
                 {
+                    return;
+                }
+                if !event.pseudo_element().is_empty() {
                     return;
                 }
                 if element_has_running_animations(&listener_target) == Some(true) {
@@ -1495,12 +1513,52 @@ fn element_has_running_animations(el: &web_sys::Element) -> Option<bool> {
     let arr = func.call0(el_js).ok()?.dyn_into::<js_sys::Array>().ok()?;
     for idx in 0..arr.length() {
         let anim = arr.get(idx);
-        if let Ok(state) = js_sys::Reflect::get(&anim, &JsValue::from_str("playState"))
-            && let Some(state_str) = state.as_string()
-            && (state_str == "running" || state_str == "pending")
-        {
-            return Some(true);
+        let is_active = js_sys::Reflect::get(&anim, &JsValue::from_str("playState"))
+            .ok()
+            .and_then(|state| state.as_string())
+            .is_some_and(|state_str| state_str == "running" || state_str == "pending");
+        if !is_active {
+            continue;
         }
+        if let Ok(effect) = js_sys::Reflect::get(&anim, &JsValue::from_str("effect"))
+            && !effect.is_null()
+            && !effect.is_undefined()
+        {
+            if let Ok(pseudo) = js_sys::Reflect::get(&effect, &JsValue::from_str("pseudoElement"))
+                && pseudo.as_string().is_some_and(|s| !s.is_empty())
+            {
+                continue;
+            }
+            let timing = js_sys::Reflect::get(&effect, &JsValue::from_str("getComputedTiming"))
+                .ok()
+                .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
+                .and_then(|f| f.call0(&effect).ok())
+                .or_else(|| {
+                    js_sys::Reflect::get(&effect, &JsValue::from_str("getTiming"))
+                        .ok()
+                        .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
+                        .and_then(|f| f.call0(&effect).ok())
+                });
+            if let Some(timing) = timing
+                && !timing.is_null()
+                && !timing.is_undefined()
+            {
+                let infinite_iterations =
+                    js_sys::Reflect::get(&timing, &JsValue::from_str("iterations"))
+                        .ok()
+                        .and_then(|v| v.as_f64())
+                        .is_some_and(f64::is_infinite);
+                let infinite_duration =
+                    js_sys::Reflect::get(&timing, &JsValue::from_str("duration"))
+                        .ok()
+                        .and_then(|v| v.as_f64())
+                        .is_some_and(f64::is_infinite);
+                if infinite_iterations || infinite_duration {
+                    continue;
+                }
+            }
+        }
+        return Some(true);
     }
     Some(false)
 }

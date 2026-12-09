@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn test_native_sync_animation_observers_non_destructive() {
         use crate::dom::observer::{TransitionLifecycleEvent, observe_transition_lifecycle};
-        use blitz_dom::{BaseDocument, DocumentConfig, QueuedAnimationEvent};
+        use blitz_dom::{BaseDocument, DocumentConfig};
         use blitz_traits::events::{BlitzAnimationEvent, DomEventData};
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -188,19 +188,16 @@ mod tests {
         .expect("observe_transition_lifecycle must succeed");
 
         // Push AnimationEnd event to Blitz's pending queue
-        base_doc
-            .borrow_mut()
-            .pending_animation_events
-            .push(QueuedAnimationEvent {
-                node_id: target_node_id,
-                event: DomEventData::AnimationEnd(BlitzAnimationEvent {
-                    animation_name: "fade-in".to_string(),
-                    elapsed_time: 1.0,
-                    pseudo_element: blitz_traits::SmolStr::default(),
-                }),
-            });
+        base_doc.borrow_mut().push_animation_event(
+            target_node_id,
+            DomEventData::AnimationEnd(BlitzAnimationEvent {
+                animation_name: "fade-in".to_string(),
+                elapsed_time: 1.0,
+                pseudo_element: blitz_traits::SmolStr::default(),
+            }),
+        );
 
-        // Sync from index 0
+        // Sync from seq 0
         native_doc.sync_animation_observers(0);
 
         // Verification 1: Callback received AnimationEnd
@@ -221,24 +218,21 @@ mod tests {
         })
         .expect("observe_transition_lifecycle must succeed");
 
-        // Sync with prev_len = 1 (no new events)
+        // Sync with since_seq = 1 (no new events)
         native_doc.sync_animation_observers(1);
         assert_eq!(events_log.borrow().len(), 1);
 
         // Push AnimationCancel event
-        base_doc
-            .borrow_mut()
-            .pending_animation_events
-            .push(QueuedAnimationEvent {
-                node_id: target_node_id,
-                event: DomEventData::AnimationCancel(BlitzAnimationEvent {
-                    animation_name: "slide-out".to_string(),
-                    elapsed_time: 0.5,
-                    pseudo_element: blitz_traits::SmolStr::default(),
-                }),
-            });
+        base_doc.borrow_mut().push_animation_event(
+            target_node_id,
+            DomEventData::AnimationCancel(BlitzAnimationEvent {
+                animation_name: "slide-out".to_string(),
+                elapsed_time: 0.5,
+                pseudo_element: blitz_traits::SmolStr::default(),
+            }),
+        );
 
-        // Sync delta from prev_len = 1
+        // Sync delta from since_seq = 1
         native_doc.sync_animation_observers(1);
 
         // Verification 3: Received AnimationCancel
@@ -262,7 +256,7 @@ mod tests {
     #[test]
     fn test_native_sync_transition_observers_non_destructive() {
         use crate::dom::observer::{TransitionLifecycleEvent, observe_transition_lifecycle};
-        use blitz_dom::{BaseDocument, DocumentConfig, QueuedAnimationEvent};
+        use blitz_dom::{BaseDocument, DocumentConfig};
         use blitz_traits::events::{BlitzTransitionEvent, DomEventData};
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -301,19 +295,16 @@ mod tests {
         .expect("observe_transition_lifecycle must succeed");
 
         // Push TransitionEnd event to Blitz's pending queue
-        base_doc
-            .borrow_mut()
-            .pending_animation_events
-            .push(QueuedAnimationEvent {
-                node_id: target_node_id,
-                event: DomEventData::TransitionEnd(BlitzTransitionEvent {
-                    property_name: "opacity".to_string(),
-                    elapsed_time: 0.1,
-                    pseudo_element: blitz_traits::SmolStr::default(),
-                }),
-            });
+        base_doc.borrow_mut().push_animation_event(
+            target_node_id,
+            DomEventData::TransitionEnd(BlitzTransitionEvent {
+                property_name: "opacity".to_string(),
+                elapsed_time: 0.1,
+                pseudo_element: blitz_traits::SmolStr::default(),
+            }),
+        );
 
-        // Sync from index 0
+        // Sync from seq 0
         native_doc.sync_animation_observers(0);
 
         // Verification 1: Callback received TransitionEnd
@@ -334,24 +325,21 @@ mod tests {
         })
         .expect("observe_transition_lifecycle must succeed");
 
-        // Sync with prev_len = 1 (no new events)
+        // Sync with since_seq = 1 (no new events)
         native_doc.sync_animation_observers(1);
         assert_eq!(events_log.borrow().len(), 1);
 
         // Push TransitionCancel event
-        base_doc
-            .borrow_mut()
-            .pending_animation_events
-            .push(QueuedAnimationEvent {
-                node_id: target_node_id,
-                event: DomEventData::TransitionCancel(BlitzTransitionEvent {
-                    property_name: "transform".to_string(),
-                    elapsed_time: 0.05,
-                    pseudo_element: blitz_traits::SmolStr::default(),
-                }),
-            });
+        base_doc.borrow_mut().push_animation_event(
+            target_node_id,
+            DomEventData::TransitionCancel(BlitzTransitionEvent {
+                property_name: "transform".to_string(),
+                elapsed_time: 0.05,
+                pseudo_element: blitz_traits::SmolStr::default(),
+            }),
+        );
 
-        // Sync delta from prev_len = 1
+        // Sync delta from since_seq = 1
         native_doc.sync_animation_observers(1);
 
         // Verification 3: Received TransitionCancel
@@ -375,7 +363,7 @@ mod tests {
     #[test]
     fn test_native_sync_animation_observers_borrow_safety() {
         use crate::dom::observer::observe_transition_lifecycle;
-        use blitz_dom::{BaseDocument, DocumentConfig, QueuedAnimationEvent};
+        use blitz_dom::{BaseDocument, DocumentConfig};
         use blitz_traits::events::{BlitzAnimationEvent, DomEventData};
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -417,17 +405,14 @@ mod tests {
         })
         .expect("observe_transition_lifecycle must succeed");
 
-        base_doc
-            .borrow_mut()
-            .pending_animation_events
-            .push(QueuedAnimationEvent {
-                node_id: target_node_id,
-                event: DomEventData::AnimationEnd(BlitzAnimationEvent {
-                    animation_name: "reentrant-anim".to_string(),
-                    elapsed_time: 1.0,
-                    pseudo_element: blitz_traits::SmolStr::default(),
-                }),
-            });
+        base_doc.borrow_mut().push_animation_event(
+            target_node_id,
+            DomEventData::AnimationEnd(BlitzAnimationEvent {
+                animation_name: "reentrant-anim".to_string(),
+                elapsed_time: 1.0,
+                pseudo_element: blitz_traits::SmolStr::default(),
+            }),
+        );
 
         // If the base document borrow were held during observer callback execution,
         // this call would panic with BorrowMutError. It must succeed safely.
@@ -443,7 +428,7 @@ mod tests {
     #[test]
     fn test_native_sync_animation_observers_all() {
         use crate::dom::observer::{TransitionLifecycleEvent, observe_transition_lifecycle};
-        use blitz_dom::{BaseDocument, DocumentConfig, QueuedAnimationEvent};
+        use blitz_dom::{BaseDocument, DocumentConfig};
         use blitz_traits::events::{BlitzAnimationEvent, DomEventData};
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -481,17 +466,14 @@ mod tests {
         })
         .expect("observe_transition_lifecycle must succeed");
 
-        base_doc
-            .borrow_mut()
-            .pending_animation_events
-            .push(QueuedAnimationEvent {
-                node_id: target_node_id,
-                event: DomEventData::AnimationEnd(BlitzAnimationEvent {
-                    animation_name: "zoom-in".to_string(),
-                    elapsed_time: 0.25,
-                    pseudo_element: blitz_traits::SmolStr::default(),
-                }),
-            });
+        base_doc.borrow_mut().push_animation_event(
+            target_node_id,
+            DomEventData::AnimationEnd(BlitzAnimationEvent {
+                animation_name: "zoom-in".to_string(),
+                elapsed_time: 0.25,
+                pseudo_element: blitz_traits::SmolStr::default(),
+            }),
+        );
 
         native_doc.sync_animation_observers_all();
 
@@ -533,7 +515,7 @@ mod tests {
     #[test]
     fn test_native_document_pump_hosted_observers() {
         use crate::dom::observer::{TransitionLifecycleEvent, observe_transition_lifecycle};
-        use blitz_dom::{BaseDocument, DocumentConfig, QueuedAnimationEvent};
+        use blitz_dom::{BaseDocument, DocumentConfig};
         use blitz_traits::events::{BlitzAnimationEvent, DomEventData};
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -572,17 +554,14 @@ mod tests {
         .expect("observe_transition_lifecycle must succeed");
 
         // External resolve / event queueing
-        base_doc
-            .borrow_mut()
-            .pending_animation_events
-            .push(QueuedAnimationEvent {
-                node_id: target_node_id,
-                event: DomEventData::AnimationEnd(BlitzAnimationEvent {
-                    animation_name: "pump-anim-1".to_string(),
-                    elapsed_time: 0.1,
-                    pseudo_element: blitz_traits::SmolStr::default(),
-                }),
-            });
+        base_doc.borrow_mut().push_animation_event(
+            target_node_id,
+            DomEventData::AnimationEnd(BlitzAnimationEvent {
+                animation_name: "pump-anim-1".to_string(),
+                elapsed_time: 0.1,
+                pseudo_element: blitz_traits::SmolStr::default(),
+            }),
+        );
 
         // Pump observers
         native_doc.pump_hosted_observers();
@@ -608,17 +587,14 @@ mod tests {
         .expect("observe_transition_lifecycle must succeed");
 
         // Second external event queued
-        base_doc
-            .borrow_mut()
-            .pending_animation_events
-            .push(QueuedAnimationEvent {
-                node_id: target_node_id,
-                event: DomEventData::AnimationEnd(BlitzAnimationEvent {
-                    animation_name: "pump-anim-2".to_string(),
-                    elapsed_time: 0.2,
-                    pseudo_element: blitz_traits::SmolStr::default(),
-                }),
-            });
+        base_doc.borrow_mut().push_animation_event(
+            target_node_id,
+            DomEventData::AnimationEnd(BlitzAnimationEvent {
+                animation_name: "pump-anim-2".to_string(),
+                elapsed_time: 0.2,
+                pseudo_element: blitz_traits::SmolStr::default(),
+            }),
+        );
 
         // Pump again
         native_doc.pump_hosted_observers();
@@ -636,10 +612,10 @@ mod tests {
         assert_eq!(base_doc.borrow().pending_animation_events.len(), 2);
 
         // Drain queue externally (simulating flush_animation_events)
-        base_doc.borrow_mut().pending_animation_events.clear();
+        base_doc.borrow_mut().flush_animation_events(|_| {});
         assert_eq!(base_doc.borrow().pending_animation_events.len(), 0);
 
-        // Pumping after drain resets cursor cleanly without panic
+        // Pumping after drain preserves monotonic sequence cursor without panic
         native_doc.pump_hosted_observers();
         assert_eq!(events_log.borrow().len(), 2);
 
@@ -650,17 +626,14 @@ mod tests {
         })
         .expect("observe_transition_lifecycle must succeed");
 
-        base_doc
-            .borrow_mut()
-            .pending_animation_events
-            .push(QueuedAnimationEvent {
-                node_id: target_node_id,
-                event: DomEventData::AnimationEnd(BlitzAnimationEvent {
-                    animation_name: "pump-anim-3".to_string(),
-                    elapsed_time: 0.3,
-                    pseudo_element: blitz_traits::SmolStr::default(),
-                }),
-            });
+        base_doc.borrow_mut().push_animation_event(
+            target_node_id,
+            DomEventData::AnimationEnd(BlitzAnimationEvent {
+                animation_name: "pump-anim-3".to_string(),
+                elapsed_time: 0.3,
+                pseudo_element: blitz_traits::SmolStr::default(),
+            }),
+        );
 
         native_doc.pump_hosted_observers();
         assert_eq!(
@@ -1025,5 +998,640 @@ mod tests {
             vec![(350.0, 420.0)],
             "Dropped observe_pointer_move guard must clean up listener"
         );
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+    #[test]
+    fn test_native_presence_mid_open_animation_interrupt_waits_for_replacement() {
+        use crate::dom::observer::{TransitionLifecycleEvent, observe_transition_lifecycle};
+        use blitz_dom::{
+            Attribute, BaseDocument, DocumentConfig, QualName, UserAgentStylesheet, local_name, ns,
+        };
+        use blitz_traits::events::DomEventData;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let base_doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig::default())));
+        base_doc
+            .borrow_mut()
+            .add_user_agent_stylesheet(UserAgentStylesheet::parse(
+                r#"
+                @keyframes accordion-down {
+                    from { height: 0px; }
+                    to { height: 100px; }
+                }
+                @keyframes accordion-up {
+                    from { height: 100px; }
+                    to { height: 0px; }
+                }
+                #panel[data-state="open"] {
+                    animation: accordion-down 0.2s linear;
+                }
+                #panel[data-state="closed"] {
+                    animation: accordion-up 0.2s linear;
+                }
+                "#,
+            ));
+
+        {
+            let mut base = base_doc.borrow_mut();
+            let root_id = base.root_node().id;
+            let mut mutator = base.mutate();
+            let el = mutator.create_element(
+                QualName::new(None, ns!(html), local_name!("div")),
+                vec![
+                    Attribute {
+                        name: QualName::new(None, ns!(), local_name!("id")),
+                        value: "panel".to_string(),
+                    },
+                    Attribute {
+                        name: QualName::new(None, ns!(), blitz_dom::LocalName::from("data-state")),
+                        value: "open".to_string(),
+                    },
+                ],
+            );
+            mutator.append_children(root_id, &[el]);
+        }
+
+        let native_doc = Document::from_base(base_doc.clone());
+        Document::with_current(native_doc.clone(), || {
+            native_doc.resolve(0.0);
+            assert!(
+                native_doc.is_element_animating("panel"),
+                "accordion-down must be active at t=0.0"
+            );
+
+            native_doc.resolve(0.08);
+            assert!(
+                native_doc.is_element_animating("panel"),
+                "accordion-down must still be active at t=0.08"
+            );
+
+            let events_log = Rc::new(RefCell::new(Vec::new()));
+            let log_clone = events_log.clone();
+            let _guard = observe_transition_lifecycle("panel", move |ev| {
+                log_clone.borrow_mut().push(ev);
+            })
+            .expect("observe_transition_lifecycle must succeed");
+
+            let panel = native_doc
+                .element_by_id("panel")
+                .expect("panel must exist");
+            panel.set_attribute("data-state", "closed");
+
+            // Interrupt mid-open: cancels accordion-down and starts replacement accordion-up
+            native_doc.resolve(0.08);
+            assert!(
+                base_doc.borrow().pending_animation_events.iter().any(|e| {
+                    matches!(
+                        &e.event,
+                        DomEventData::AnimationCancel(anim) if anim.animation_name == "accordion-down"
+                    )
+                }),
+                "Stylo must queue AnimationCancel(accordion-down) on mid-open interrupt"
+            );
+            assert!(
+                native_doc.is_element_animating("panel"),
+                "Replacement accordion-up must keep element animating"
+            );
+            assert!(
+                events_log.borrow().is_empty(),
+                "Observer must not fire on AnimationCancel while replacement animation is active"
+            );
+
+            native_doc.resolve(0.18);
+            assert!(
+                events_log.borrow().is_empty(),
+                "Observer must remain armed while accordion-up is still running"
+            );
+
+            // Replacement accordion-up finishes
+            native_doc.resolve(0.30);
+            assert!(!native_doc.is_element_animating("panel"));
+            assert_eq!(
+                *events_log.borrow(),
+                vec![TransitionLifecycleEvent::AnimationEnd {
+                    animation_name: "accordion-up".to_string(),
+                }]
+            );
+        });
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+    #[test]
+    fn test_native_presence_mid_flight_transition_reversal_waits_for_final_end() {
+        use crate::dom::observer::{TransitionLifecycleEvent, observe_transition_lifecycle};
+        use blitz_dom::{
+            Attribute, BaseDocument, DocumentConfig, QualName, UserAgentStylesheet, local_name, ns,
+        };
+        use blitz_traits::events::DomEventData;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let base_doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig::default())));
+        base_doc
+            .borrow_mut()
+            .add_user_agent_stylesheet(UserAgentStylesheet::parse(
+                r#"
+                #panel {
+                    transition: height 0.2s linear;
+                    height: 0px;
+                }
+                #panel[data-state="open"] {
+                    height: 100px;
+                }
+                #panel[data-state="closed"] {
+                    height: 0px;
+                }
+                "#,
+            ));
+
+        {
+            let mut base = base_doc.borrow_mut();
+            let root_id = base.root_node().id;
+            let mut mutator = base.mutate();
+            let el = mutator.create_element(
+                QualName::new(None, ns!(html), local_name!("div")),
+                vec![
+                    Attribute {
+                        name: QualName::new(None, ns!(), local_name!("id")),
+                        value: "panel".to_string(),
+                    },
+                    Attribute {
+                        name: QualName::new(None, ns!(), blitz_dom::LocalName::from("data-state")),
+                        value: "closed".to_string(),
+                    },
+                ],
+            );
+            mutator.append_children(root_id, &[el]);
+        }
+
+        let native_doc = Document::from_base(base_doc.clone());
+        Document::with_current(native_doc.clone(), || {
+            // Establish baseline height: 0px
+            native_doc.resolve(0.0);
+
+            let panel = native_doc
+                .element_by_id("panel")
+                .expect("panel must exist");
+            panel.set_attribute("data-state", "open");
+            native_doc.resolve(0.0);
+            assert!(
+                native_doc.is_element_animating("panel"),
+                "Opening height transition must start at t=0.0"
+            );
+
+            // Advance mid-flight
+            native_doc.resolve(0.08);
+            assert!(native_doc.is_element_animating("panel"));
+
+            let events_log = Rc::new(RefCell::new(Vec::new()));
+            let log_clone = events_log.clone();
+            let _guard = observe_transition_lifecycle("panel", move |ev| {
+                log_clone.borrow_mut().push(ev);
+            })
+            .expect("observe_transition_lifecycle must succeed");
+
+            // Reverse mid-flight back to closed
+            panel.set_attribute("data-state", "closed");
+            native_doc.resolve(0.08);
+            assert!(
+                base_doc.borrow().pending_animation_events.iter().any(|e| {
+                    matches!(
+                        &e.event,
+                        DomEventData::TransitionCancel(trans) if trans.property_name == "height"
+                    )
+                }),
+                "Mid-flight reversal must queue TransitionCancel(height)"
+            );
+            assert!(
+                native_doc.is_element_animating("panel"),
+                "Replacement height reversal transition must be active"
+            );
+            assert!(
+                events_log.borrow().is_empty(),
+                "Observer must not fire on TransitionCancel while replacement transition is active"
+            );
+
+            // Mid-reversal still running
+            native_doc.resolve(0.12);
+            assert!(
+                events_log.borrow().is_empty(),
+                "Observer must stay armed while reversal transition is still running"
+            );
+
+            // Reversal completes
+            native_doc.resolve(0.35);
+            assert!(!native_doc.is_element_animating("panel"));
+            assert_eq!(
+                *events_log.borrow(),
+                vec![TransitionLifecycleEvent::TransitionEnd {
+                    property_name: "height".to_string(),
+                }]
+            );
+        });
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+    #[test]
+    fn test_native_presence_pre_registration_stale_event_watermark() {
+        use crate::dom::observer::{TransitionLifecycleEvent, observe_transition_lifecycle};
+        use blitz_dom::{Attribute, BaseDocument, DocumentConfig, QualName, local_name, ns};
+        use blitz_traits::events::{BlitzAnimationEvent, DomEventData};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let base_doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig::default())));
+        let target_node_id = {
+            let mut base = base_doc.borrow_mut();
+            let root_id = base.root_node().id;
+            let mut mutator = base.mutate();
+            let el = mutator.create_element(
+                QualName::new(None, ns!(html), local_name!("div")),
+                vec![Attribute {
+                    name: QualName::new(None, ns!(), local_name!("id")),
+                    value: "panel".to_string(),
+                }],
+            );
+            mutator.append_children(root_id, &[el]);
+            el
+        };
+
+        let native_doc = Document::from_base(base_doc.clone());
+        Document::with_current(native_doc.clone(), || {
+            // Queue stale AnimationEnd BEFORE registering observer (simulating Pass-B pre-registration event)
+            base_doc.borrow_mut().push_animation_event(
+                target_node_id,
+                DomEventData::AnimationEnd(BlitzAnimationEvent {
+                    animation_name: "stale-enter".to_string(),
+                    elapsed_time: 0.2,
+                    pseudo_element: blitz_traits::SmolStr::default(),
+                }),
+            );
+            assert_eq!(base_doc.borrow().animation_event_seq(), 1);
+
+            let events_log = Rc::new(RefCell::new(Vec::new()));
+            let log_clone = events_log.clone();
+            let _guard = observe_transition_lifecycle("panel", move |ev| {
+                log_clone.borrow_mut().push(ev);
+            })
+            .expect("observe_transition_lifecycle must succeed");
+
+            // Even syncing from seq 0 or pumping must ignore the pre-registration stale event
+            native_doc.sync_animation_observers(0);
+            native_doc.pump_hosted_observers();
+            assert!(
+                events_log.borrow().is_empty(),
+                "Stale AnimationEnd queued before registration must be ignored"
+            );
+
+            // Draining via flush_animation_events preserves monotonic sequence watermark
+            base_doc.borrow_mut().flush_animation_events(|_| {});
+            assert!(base_doc.borrow().pending_animation_events.is_empty());
+            assert_eq!(base_doc.borrow().animation_event_seq(), 1);
+            native_doc.pump_hosted_observers();
+            assert!(events_log.borrow().is_empty());
+
+            // Post-registration event delivers cleanly
+            base_doc.borrow_mut().push_animation_event(
+                target_node_id,
+                DomEventData::AnimationEnd(BlitzAnimationEvent {
+                    animation_name: "live-exit".to_string(),
+                    elapsed_time: 0.2,
+                    pseudo_element: blitz_traits::SmolStr::default(),
+                }),
+            );
+            native_doc.pump_hosted_observers();
+            assert_eq!(
+                *events_log.borrow(),
+                vec![TransitionLifecycleEvent::AnimationEnd {
+                    animation_name: "live-exit".to_string(),
+                }]
+            );
+
+            // Prove same-length post-flush batch is never skipped (length wrap-around eliminated)
+            base_doc.borrow_mut().push_animation_event(
+                target_node_id,
+                DomEventData::AnimationStart(BlitzAnimationEvent {
+                    animation_name: "batch-1".to_string(),
+                    elapsed_time: 0.0,
+                    pseudo_element: blitz_traits::SmolStr::default(),
+                }),
+            );
+            native_doc.pump_hosted_observers();
+            assert_eq!(base_doc.borrow().pending_animation_events.len(), 2);
+            base_doc.borrow_mut().flush_animation_events(|_| {});
+            assert!(base_doc.borrow().pending_animation_events.is_empty());
+
+            let batch2_log = Rc::new(RefCell::new(Vec::new()));
+            let b2 = batch2_log.clone();
+            let _guard2 = observe_transition_lifecycle("panel", move |ev| {
+                b2.borrow_mut().push(ev);
+            })
+            .expect("observe_transition_lifecycle must succeed");
+
+            // Push 2 new events after drain (identical queue length 2 as before drain)
+            base_doc.borrow_mut().push_animation_event(
+                target_node_id,
+                DomEventData::AnimationStart(BlitzAnimationEvent {
+                    animation_name: "batch-2".to_string(),
+                    elapsed_time: 0.0,
+                    pseudo_element: blitz_traits::SmolStr::default(),
+                }),
+            );
+            base_doc.borrow_mut().push_animation_event(
+                target_node_id,
+                DomEventData::AnimationEnd(BlitzAnimationEvent {
+                    animation_name: "batch-2".to_string(),
+                    elapsed_time: 0.2,
+                    pseudo_element: blitz_traits::SmolStr::default(),
+                }),
+            );
+            assert_eq!(base_doc.borrow().pending_animation_events.len(), 2);
+
+            native_doc.pump_hosted_observers();
+            assert_eq!(
+                *batch2_log.borrow(),
+                vec![TransitionLifecycleEvent::AnimationEnd {
+                    animation_name: "batch-2".to_string(),
+                }]
+            );
+        });
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+    #[test]
+    fn test_native_presence_multi_property_transition_waits_for_slowest() {
+        use crate::dom::observer::{TransitionLifecycleEvent, observe_transition_lifecycle};
+        use blitz_dom::{
+            Attribute, BaseDocument, DocumentConfig, QualName, UserAgentStylesheet, local_name, ns,
+        };
+        use blitz_traits::events::DomEventData;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let base_doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig::default())));
+        base_doc
+            .borrow_mut()
+            .add_user_agent_stylesheet(UserAgentStylesheet::parse(
+                r#"
+                #panel {
+                    transition: opacity 0.15s linear, height 0.2s linear;
+                    opacity: 1;
+                    height: 100px;
+                }
+                #panel[data-state="closed"] {
+                    opacity: 0;
+                    height: 0px;
+                }
+                "#,
+            ));
+
+        {
+            let mut base = base_doc.borrow_mut();
+            let root_id = base.root_node().id;
+            let mut mutator = base.mutate();
+            let el = mutator.create_element(
+                QualName::new(None, ns!(html), local_name!("div")),
+                vec![
+                    Attribute {
+                        name: QualName::new(None, ns!(), local_name!("id")),
+                        value: "panel".to_string(),
+                    },
+                    Attribute {
+                        name: QualName::new(None, ns!(), blitz_dom::LocalName::from("data-state")),
+                        value: "open".to_string(),
+                    },
+                ],
+            );
+            mutator.append_children(root_id, &[el]);
+        }
+
+        let native_doc = Document::from_base(base_doc.clone());
+        Document::with_current(native_doc.clone(), || {
+            native_doc.resolve(0.0);
+
+            let events_log = Rc::new(RefCell::new(Vec::new()));
+            let log_clone = events_log.clone();
+            let _guard = observe_transition_lifecycle("panel", move |ev| {
+                log_clone.borrow_mut().push(ev);
+            })
+            .expect("observe_transition_lifecycle must succeed");
+
+            let panel = native_doc
+                .element_by_id("panel")
+                .expect("panel must exist");
+            panel.set_attribute("data-state", "closed");
+            native_doc.resolve(0.0);
+            assert!(native_doc.is_element_animating("panel"));
+
+            // At t=0.16s, opacity (150ms) has ended while height (200ms) is still running
+            native_doc.resolve(0.16);
+            assert!(
+                base_doc.borrow().pending_animation_events.iter().any(|e| {
+                    matches!(
+                        &e.event,
+                        DomEventData::TransitionEnd(trans) if trans.property_name == "opacity"
+                    )
+                }),
+                "opacity TransitionEnd must have been queued at t=0.16s"
+            );
+            assert!(
+                native_doc.is_element_animating("panel"),
+                "height transition must still be active at t=0.16s"
+            );
+            assert!(
+                events_log.borrow().is_empty(),
+                "Observer must not tear down early when shorter opacity transition ends while height is still running"
+            );
+
+            // At t=0.22s, height (200ms) completes
+            native_doc.resolve(0.22);
+            assert!(!native_doc.is_element_animating("panel"));
+            assert_eq!(
+                *events_log.borrow(),
+                vec![TransitionLifecycleEvent::TransitionEnd {
+                    property_name: "height".to_string(),
+                }]
+            );
+        });
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+    #[test]
+    fn test_native_presence_pseudo_element_events_ignored() {
+        use crate::dom::observer::{TransitionLifecycleEvent, observe_transition_lifecycle};
+        use blitz_dom::{Attribute, BaseDocument, DocumentConfig, QualName, local_name, ns};
+        use blitz_traits::events::{BlitzAnimationEvent, BlitzTransitionEvent, DomEventData};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let base_doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig::default())));
+        let target_node_id = {
+            let mut base = base_doc.borrow_mut();
+            let root_id = base.root_node().id;
+            let mut mutator = base.mutate();
+            let el = mutator.create_element(
+                QualName::new(None, ns!(html), local_name!("div")),
+                vec![Attribute {
+                    name: QualName::new(None, ns!(), local_name!("id")),
+                    value: "panel".to_string(),
+                }],
+            );
+            mutator.append_children(root_id, &[el]);
+            el
+        };
+
+        let native_doc = Document::from_base(base_doc.clone());
+        Document::with_current(native_doc.clone(), || {
+            let events_log = Rc::new(RefCell::new(Vec::new()));
+            let log_clone = events_log.clone();
+            let _guard = observe_transition_lifecycle("panel", move |ev| {
+                log_clone.borrow_mut().push(ev);
+            })
+            .expect("observe_transition_lifecycle must succeed");
+
+            {
+                let mut base = base_doc.borrow_mut();
+                base.push_animation_event(
+                    target_node_id,
+                    DomEventData::AnimationEnd(BlitzAnimationEvent {
+                        animation_name: "pseudo-fade".to_string(),
+                        elapsed_time: 0.1,
+                        pseudo_element: blitz_traits::SmolStr::new("::before"),
+                    }),
+                );
+                base.push_animation_event(
+                    target_node_id,
+                    DomEventData::AnimationCancel(BlitzAnimationEvent {
+                        animation_name: "pseudo-fade".to_string(),
+                        elapsed_time: 0.1,
+                        pseudo_element: blitz_traits::SmolStr::new("::after"),
+                    }),
+                );
+                base.push_animation_event(
+                    target_node_id,
+                    DomEventData::TransitionEnd(BlitzTransitionEvent {
+                        property_name: "opacity".to_string(),
+                        elapsed_time: 0.1,
+                        pseudo_element: blitz_traits::SmolStr::new("::before"),
+                    }),
+                );
+                base.push_animation_event(
+                    target_node_id,
+                    DomEventData::TransitionCancel(BlitzTransitionEvent {
+                        property_name: "height".to_string(),
+                        elapsed_time: 0.1,
+                        pseudo_element: blitz_traits::SmolStr::new("::after"),
+                    }),
+                );
+            }
+
+            native_doc.pump_hosted_observers();
+            assert!(
+                events_log.borrow().is_empty(),
+                "Pseudo-element animation/transition end and cancel events must be ignored"
+            );
+
+            base_doc.borrow_mut().push_animation_event(
+                target_node_id,
+                DomEventData::AnimationEnd(BlitzAnimationEvent {
+                    animation_name: "host-fade".to_string(),
+                    elapsed_time: 0.2,
+                    pseudo_element: blitz_traits::SmolStr::default(),
+                }),
+            );
+            native_doc.pump_hosted_observers();
+            assert_eq!(
+                *events_log.borrow(),
+                vec![TransitionLifecycleEvent::AnimationEnd {
+                    animation_name: "host-fade".to_string(),
+                }]
+            );
+        });
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+    #[test]
+    fn test_native_presence_terminal_cancel_fires_when_no_replacement() {
+        use crate::dom::observer::{TransitionLifecycleEvent, observe_transition_lifecycle};
+        use blitz_dom::{
+            Attribute, BaseDocument, DocumentConfig, QualName, UserAgentStylesheet, local_name, ns,
+        };
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let base_doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig::default())));
+        base_doc
+            .borrow_mut()
+            .add_user_agent_stylesheet(UserAgentStylesheet::parse(
+                r#"
+                @keyframes exit-anim {
+                    from { opacity: 1; }
+                    to { opacity: 0; }
+                }
+                #panel[data-state="closed"] {
+                    animation: exit-anim 0.2s linear;
+                }
+                #panel[data-cancel="true"] {
+                    animation: none;
+                }
+                "#,
+            ));
+
+        {
+            let mut base = base_doc.borrow_mut();
+            let root_id = base.root_node().id;
+            let mut mutator = base.mutate();
+            let el = mutator.create_element(
+                QualName::new(None, ns!(html), local_name!("div")),
+                vec![
+                    Attribute {
+                        name: QualName::new(None, ns!(), local_name!("id")),
+                        value: "panel".to_string(),
+                    },
+                    Attribute {
+                        name: QualName::new(None, ns!(), blitz_dom::LocalName::from("data-state")),
+                        value: "open".to_string(),
+                    },
+                ],
+            );
+            mutator.append_children(root_id, &[el]);
+        }
+
+        let native_doc = Document::from_base(base_doc.clone());
+        Document::with_current(native_doc.clone(), || {
+            native_doc.resolve(0.0);
+
+            let events_log = Rc::new(RefCell::new(Vec::new()));
+            let log_clone = events_log.clone();
+            let _guard = observe_transition_lifecycle("panel", move |ev| {
+                log_clone.borrow_mut().push(ev);
+            })
+            .expect("observe_transition_lifecycle must succeed");
+
+            let panel = native_doc
+                .element_by_id("panel")
+                .expect("panel must exist");
+            panel.set_attribute("data-state", "closed");
+            native_doc.resolve(0.0);
+            assert!(native_doc.is_element_animating("panel"));
+            assert!(events_log.borrow().is_empty());
+
+            native_doc.resolve(0.05);
+            assert!(native_doc.is_element_animating("panel"));
+            assert!(events_log.borrow().is_empty());
+
+            // Terminal cancel: remove animation with no replacement
+            panel.set_attribute("data-cancel", "true");
+            native_doc.resolve(0.05);
+            assert!(!native_doc.is_element_animating("panel"));
+            assert_eq!(
+                *events_log.borrow(),
+                vec![TransitionLifecycleEvent::AnimationCancel {
+                    animation_name: "exit-anim".to_string(),
+                }]
+            );
+        });
     }
 }

@@ -8,7 +8,7 @@ use std::rc::Rc;
 pub struct Document {
     inner: Rc<RefCell<Option<Rc<RefCell<BaseDocument>>>>>,
     pub(crate) authoritative: Rc<Cell<bool>>,
-    pub(crate) last_synced_len: Rc<Cell<usize>>,
+    pub(crate) last_synced_seq: Rc<Cell<u64>>,
 }
 
 impl Default for Document {
@@ -16,7 +16,7 @@ impl Default for Document {
         Self {
             inner: Rc::new(RefCell::new(None)),
             authoritative: Rc::new(Cell::new(true)),
-            last_synced_len: Rc::new(Cell::new(0)),
+            last_synced_seq: Rc::new(Cell::new(0)),
         }
     }
 }
@@ -96,7 +96,7 @@ impl Document {
         let doc = Self {
             inner: Rc::new(RefCell::new(Some(inner))),
             authoritative: Rc::new(Cell::new(true)),
-            last_synced_len: Rc::new(Cell::new(0)),
+            last_synced_seq: Rc::new(Cell::new(0)),
         };
         doc.attach_engine_bridges();
         doc
@@ -107,7 +107,7 @@ impl Document {
         Self {
             inner: Rc::new(RefCell::new(Some(inner))),
             authoritative: Rc::new(Cell::new(false)),
-            last_synced_len: Rc::new(Cell::new(0)),
+            last_synced_seq: Rc::new(Cell::new(0)),
         }
     }
 
@@ -116,7 +116,7 @@ impl Document {
         Self {
             inner: Rc::new(RefCell::new(Some(inner))),
             authoritative: Rc::new(Cell::new(true)),
-            last_synced_len: Rc::new(Cell::new(0)),
+            last_synced_seq: Rc::new(Cell::new(0)),
         }
     }
 
@@ -373,6 +373,7 @@ impl Document {
     pub fn bind_live_base(&self, base: Rc<RefCell<BaseDocument>>) {
         *self.inner.borrow_mut() = Some(base);
         self.authoritative.set(true);
+        self.last_synced_seq.set(0);
         self.attach_engine_bridges();
     }
 
@@ -1025,26 +1026,25 @@ impl Document {
     /// Restyles the tree, relayouts it, and triggers observer notifications on changed elements.
     pub fn resolve(&self, current_time_for_animations: f64) {
         if let Some(base) = self.get_base() {
-            let prev_len = base.borrow().pending_animation_events.len();
+            let prev_seq = base.borrow().animation_event_seq();
             base.borrow_mut().resolve(current_time_for_animations);
-            self.sync_animation_observers(prev_len);
+            let cur_seq = base.borrow().animation_event_seq();
+            self.last_synced_seq.set(cur_seq);
+            self.sync_animation_observers(prev_seq);
             self.finish_resolved_transition_observers();
-            self.last_synced_len
-                .set(base.borrow().pending_animation_events.len());
             self.notify_layout_observers();
         }
     }
 
     /// Synchronizes native animation and transition completion and cancellation events from Blitz's pending queue
-    /// into registered transition observers without destroying or draining the queue.
-    pub fn sync_animation_observers(&self, prev_len: usize) {
+    /// with sequence numbers strictly greater than `since_seq` into registered transition observers without
+    /// destroying or draining the queue.
+    pub fn sync_animation_observers(&self, since_seq: u64) {
         let Some(base) = self.get_base() else {
             return;
         };
         let b = base.borrow();
-        let start_idx = prev_len.min(b.pending_animation_events.len());
-        let events = &b.pending_animation_events[start_idx..];
-        if events.is_empty() {
+        if b.pending_animation_events.is_empty() {
             return;
         }
 
@@ -1056,18 +1056,21 @@ impl Document {
         }
 
         let mut dispatches = Vec::new();
-        for queued in events {
+        for queued in &b.pending_animation_events {
+            if queued.seq <= since_seq {
+                continue;
+            }
             let event_match = match &queued.event {
-                DomEventData::AnimationEnd(anim) => {
+                DomEventData::AnimationEnd(anim) if anim.pseudo_element.is_empty() => {
                     Some(EventKind::AnimationEnd(anim.animation_name.clone()))
                 }
-                DomEventData::AnimationCancel(anim) => {
+                DomEventData::AnimationCancel(anim) if anim.pseudo_element.is_empty() => {
                     Some(EventKind::AnimationCancel(anim.animation_name.clone()))
                 }
-                DomEventData::TransitionEnd(trans) => {
+                DomEventData::TransitionEnd(trans) if trans.pseudo_element.is_empty() => {
                     Some(EventKind::TransitionEnd(trans.property_name.clone()))
                 }
-                DomEventData::TransitionCancel(trans) => {
+                DomEventData::TransitionCancel(trans) if trans.pseudo_element.is_empty() => {
                     Some(EventKind::TransitionCancel(trans.property_name.clone()))
                 }
                 _ => None,
@@ -1083,34 +1086,43 @@ impl Document {
                         })
                 });
                 if let Some(id) = element_id {
-                    dispatches.push((id, kind));
+                    dispatches.push((queued.seq, id, kind));
                 }
             }
         }
         drop(b);
 
-        for (element_id, kind) in dispatches {
-            match kind {
-                EventKind::AnimationEnd(name) => self.dispatch_animation_end(&element_id, &name),
-                EventKind::AnimationCancel(name) => {
-                    self.dispatch_animation_cancel(&element_id, &name)
+        for (event_seq, element_id, kind) in dispatches {
+            let event = match kind {
+                EventKind::AnimationEnd(animation_name) => {
+                    crate::dom::observer::TransitionLifecycleEvent::AnimationEnd { animation_name }
                 }
-                EventKind::TransitionEnd(prop) => self.dispatch_transition_end(&element_id, &prop),
-                EventKind::TransitionCancel(prop) => {
-                    self.dispatch_transition_cancel(&element_id, &prop)
+                EventKind::AnimationCancel(animation_name) => {
+                    crate::dom::observer::TransitionLifecycleEvent::AnimationCancel {
+                        animation_name,
+                    }
                 }
-            }
+                EventKind::TransitionEnd(property_name) => {
+                    crate::dom::observer::TransitionLifecycleEvent::TransitionEnd { property_name }
+                }
+                EventKind::TransitionCancel(property_name) => {
+                    crate::dom::observer::TransitionLifecycleEvent::TransitionCancel {
+                        property_name,
+                    }
+                }
+            };
+            self.dispatch_transition_lifecycle_event(&element_id, Some(event_seq), event);
         }
     }
 
     /// Synchronizes all native animation completion and cancellation events from Blitz's pending queue.
     pub fn sync_animation_observers_all(&self) {
+        if let Some(base) = self.get_base() {
+            self.last_synced_seq
+                .set(base.borrow().animation_event_seq());
+        }
         self.sync_animation_observers(0);
         self.finish_resolved_transition_observers();
-        if let Some(base) = self.get_base() {
-            self.last_synced_len
-                .set(base.borrow().pending_animation_events.len());
-        }
     }
 
     /// Synchronizes animation and transition events queued by external `BaseDocument::resolve` calls
@@ -1118,17 +1130,11 @@ impl Document {
     pub fn pump_hosted_observers(&self) {
         let Some(base) = self.get_base() else { return };
         self.sync_image_observers();
-        let cur_len = base.borrow().pending_animation_events.len();
-        let prev_len = self.last_synced_len.get();
-        let start_idx = if cur_len < prev_len {
-            self.last_synced_len.set(cur_len);
-            0
-        } else {
-            prev_len
-        };
-        if cur_len > start_idx {
-            self.sync_animation_observers(start_idx);
-            self.last_synced_len.set(cur_len);
+        let cur_seq = base.borrow().animation_event_seq();
+        let prev_seq = self.last_synced_seq.get();
+        if cur_seq > prev_seq {
+            self.last_synced_seq.set(cur_seq);
+            self.sync_animation_observers(prev_seq);
         }
         self.finish_resolved_transition_observers();
         self.flush_deferred_scroll_observers();
@@ -1428,52 +1434,66 @@ impl Document {
         self.dispatch_capture_event_with_path(kind, target_node_id, path_ids);
     }
 
+    fn dispatch_transition_lifecycle_event(
+        &self,
+        element_id: &str,
+        event_seq: Option<u64>,
+        event: crate::dom::observer::TransitionLifecycleEvent,
+    ) {
+        if self.is_element_animating(element_id) {
+            return;
+        }
+        let observers = match event_seq {
+            Some(seq) => take_transition_observers_for_seq(element_id, seq),
+            None => take_transition_observers(element_id),
+        };
+        for mut obs in observers {
+            (obs.callback)(event.clone());
+        }
+    }
+
     /// Dispatches an animation completion signal to registered transition observers.
     pub fn dispatch_animation_end(&self, element_id: &str, animation_name: &str) {
-        let observers = take_transition_observers(element_id);
-        for mut obs in observers {
-            (obs.callback)(
-                crate::dom::observer::TransitionLifecycleEvent::AnimationEnd {
-                    animation_name: animation_name.to_string(),
-                },
-            );
-        }
+        self.dispatch_transition_lifecycle_event(
+            element_id,
+            None,
+            crate::dom::observer::TransitionLifecycleEvent::AnimationEnd {
+                animation_name: animation_name.to_string(),
+            },
+        );
     }
 
     /// Dispatches an animation cancellation signal to registered transition observers.
     pub fn dispatch_animation_cancel(&self, element_id: &str, animation_name: &str) {
-        let observers = take_transition_observers(element_id);
-        for mut obs in observers {
-            (obs.callback)(
-                crate::dom::observer::TransitionLifecycleEvent::AnimationCancel {
-                    animation_name: animation_name.to_string(),
-                },
-            );
-        }
+        self.dispatch_transition_lifecycle_event(
+            element_id,
+            None,
+            crate::dom::observer::TransitionLifecycleEvent::AnimationCancel {
+                animation_name: animation_name.to_string(),
+            },
+        );
     }
 
     /// Dispatches a transition completion signal to registered transition observers.
     pub fn dispatch_transition_end(&self, element_id: &str, property_name: &str) {
-        let observers = take_transition_observers(element_id);
-        for mut obs in observers {
-            (obs.callback)(
-                crate::dom::observer::TransitionLifecycleEvent::TransitionEnd {
-                    property_name: property_name.to_string(),
-                },
-            );
-        }
+        self.dispatch_transition_lifecycle_event(
+            element_id,
+            None,
+            crate::dom::observer::TransitionLifecycleEvent::TransitionEnd {
+                property_name: property_name.to_string(),
+            },
+        );
     }
 
     /// Dispatches a transition cancellation signal to registered transition observers.
     pub fn dispatch_transition_cancel(&self, element_id: &str, property_name: &str) {
-        let observers = take_transition_observers(element_id);
-        for mut obs in observers {
-            (obs.callback)(
-                crate::dom::observer::TransitionLifecycleEvent::TransitionCancel {
-                    property_name: property_name.to_string(),
-                },
-            );
-        }
+        self.dispatch_transition_lifecycle_event(
+            element_id,
+            None,
+            crate::dom::observer::TransitionLifecycleEvent::TransitionCancel {
+                property_name: property_name.to_string(),
+            },
+        );
     }
 
     /// Dispatches a resolved no-animation fallback signal to transition observers.
@@ -2019,6 +2039,7 @@ struct ResizeObserverEntry {
 struct TransitionObserverEntry {
     target_id: String,
     registered_generation: u64,
+    registered_event_seq: u64,
     callback: Box<dyn FnMut(crate::dom::observer::TransitionLifecycleEvent)>,
 }
 
@@ -2072,6 +2093,29 @@ fn take_transition_observers(element_id: &str) -> Vec<TransitionObserverEntry> {
             .transition_observers
             .iter()
             .filter(|(_, obs)| obs.target_id == element_id)
+            .map(|(&id, _)| id)
+            .collect();
+        matching_ids
+            .into_iter()
+            .filter_map(|id| reg.transition_observers.remove(&id))
+            .collect()
+    })
+}
+
+fn take_transition_observers_for_seq(
+    element_id: &str,
+    event_seq: u64,
+) -> Vec<TransitionObserverEntry> {
+    CURRENT_OBSERVERS.with(|cell| {
+        let Ok(mut reg) = cell.try_borrow_mut() else {
+            return Vec::new();
+        };
+        let matching_ids: Vec<u64> = reg
+            .transition_observers
+            .iter()
+            .filter(|(_, obs)| {
+                obs.target_id == element_id && event_seq > obs.registered_event_seq
+            })
             .map(|(&id, _)| id)
             .collect();
         matching_ids
@@ -2185,16 +2229,21 @@ pub(crate) fn observe_transition_lifecycle(
     callback: Box<dyn FnMut(crate::dom::observer::TransitionLifecycleEvent) + 'static>,
 ) -> crate::error::Result<crate::watcher_guard::WatcherGuard> {
     let sub_id = crate::internal::next_subscription_id();
-    let registered_generation = Document::current()
+    let (registered_generation, registered_event_seq) = Document::current()
         .and_then(|doc| doc.get_base())
-        .and_then(|b| b.try_borrow().ok().map(|r| r.resolve_generation()))
-        .unwrap_or(0);
+        .and_then(|b| {
+            b.try_borrow()
+                .ok()
+                .map(|r| (r.resolve_generation(), r.animation_event_seq()))
+        })
+        .unwrap_or((0, 0));
     CURRENT_OBSERVERS.with(|cell| {
         cell.borrow_mut().transition_observers.insert(
             sub_id,
             TransitionObserverEntry {
                 target_id: element_id.to_string(),
                 registered_generation,
+                registered_event_seq,
                 callback,
             },
         );
