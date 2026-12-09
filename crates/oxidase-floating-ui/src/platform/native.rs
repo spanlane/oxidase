@@ -665,7 +665,7 @@ mod tests {
         };
 
         // Resolve style & layout
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         let platform = NativeFloatingPlatform::from_base(doc);
 
@@ -761,7 +761,7 @@ mod tests {
             (wrapper, child)
         };
 
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         let wrapper_rect = measure_node_rect(&doc, wrapper_id).expect("wrapper rect must resolve");
         assert!(

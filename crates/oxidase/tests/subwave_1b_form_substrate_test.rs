@@ -13,7 +13,7 @@ mod native_tests {
     use blitz_dom::{Attribute, BaseDocument, DocumentConfig, QualName, ns};
     use blitz_traits::events::{
         BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, PointerCoords,
-        PointerDetails, UiEvent,
+        PointerDetails, UiEvent, UiEventData,
     };
     use dioxus::prelude::keyboard_types::Modifiers;
     use oxidase::dom::Document;
@@ -56,8 +56,8 @@ mod native_tests {
             buttons: MouseEventButtons::None,
             ..down.clone()
         };
-        doc.handle_ui_event(UiEvent::PointerDown(down));
-        doc.handle_ui_event(UiEvent::PointerUp(up));
+        doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(down)));
+        doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(up)));
     }
 
     #[test]
@@ -173,7 +173,7 @@ mod native_tests {
             m.append_children(body, &[named_form, ext_cb, ext_input_reset, anon_form]);
         }
 
-        base_doc.resolve(0.0);
+        base_doc.resolve_at_time_origin();
 
         let base = Rc::new(std::cell::RefCell::new(base_doc));
         let doc = Document::from_base(base);

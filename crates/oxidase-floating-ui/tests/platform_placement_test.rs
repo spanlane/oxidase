@@ -79,7 +79,7 @@ fn setup_test_doc(
         fid
     };
 
-    doc.resolve(0.0);
+    doc.resolve_at_time_origin();
     (doc, ref_id, float_id)
 }
 
@@ -562,7 +562,7 @@ fn test_fm_ox_3_virtual_element_hide_reference_hidden_and_escaped() {
         fid
     };
 
-    doc.resolve(0.0);
+    doc.resolve_at_time_origin();
     let platform = NativeFloatingPlatform::from_base(doc);
     let float_str = "float".to_string();
 

@@ -220,7 +220,7 @@ mod native_tests {
             mutator.append_children(doc_root, &[root]);
             (root, anchor, floating)
         };
-        base_doc.resolve(0.0);
+        base_doc.resolve_at_time_origin();
 
         let base = Rc::new(RefCell::new(base_doc));
         let doc = Document::from_base(base);
@@ -353,7 +353,7 @@ mod native_tests {
             mutator.append_children(doc_root, &[html]);
             (container, portal_parent, portal)
         };
-        base_doc.resolve(0.0);
+        base_doc.resolve_at_time_origin();
 
         let base = Rc::new(RefCell::new(base_doc));
         let doc = Document::from_base(base.clone());

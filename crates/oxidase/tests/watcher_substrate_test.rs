@@ -1,6 +1,6 @@
 use blitz_traits::events::{
     BlitzKeyEvent, BlitzPointerEvent, BlitzPointerId, KeyState, MouseEventButton,
-    MouseEventButtons, PointerCoords, PointerDetails, UiEvent,
+    MouseEventButtons, PointerCoords, PointerDetails, UiEvent, UiEventData,
 };
 use dioxus::prelude::keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
 use blitz_dom::{Attribute, BaseDocument, DocumentConfig, QualName, UserAgentStylesheet, local_name, ns};
@@ -852,7 +852,7 @@ fn test_live_blitz_input_capture_pointer_and_keyboard() {
         };
 
         // Live engine event routing via Blitz EventDriver (no manual dispatch_capture_event!)
-        ctx.doc.handle_ui_event(UiEvent::PointerDown(ptr_event));
+        ctx.doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(ptr_event)));
 
         assert_eq!(
             dismiss_events.borrow().len(),
@@ -883,7 +883,7 @@ fn test_live_blitz_input_capture_pointer_and_keyboard() {
         };
 
         // Live engine event routing via Blitz EventDriver
-        ctx.doc.handle_ui_event(UiEvent::KeyDown(key_event));
+        ctx.doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(key_event)));
 
         assert_eq!(
             dismiss_events.borrow().len(),
@@ -1572,7 +1572,9 @@ fn test_hosted_window_step_hosted_frame_pump_external_animation_completion() {
     "#));
 
     // Initial external resolve at t=0.0 to compute initial styles (opacity: 1)
-    ctx.base.borrow_mut().resolve(0.0);
+    ctx.base
+        .borrow_mut()
+        .resolve_frame(blitz_traits::time::Timestamp::ZERO);
 
     // Track host redraw requests during animation
     let redraw_count = Rc::new(RefCell::new(0usize));
@@ -1592,8 +1594,10 @@ fn test_hosted_window_step_hosted_frame_pump_external_animation_completion() {
     // 4. Mutate style property on BaseDocument directly (mutator.set_style_property(..., "opacity", "0"))
     ctx.base.borrow_mut().mutate().set_style_property(target_id, "opacity", "0");
 
-    // 5. Call base.borrow_mut().resolve(0.0) directly (simulating external blitz-shell View::redraw without calling Document::resolve)
-    ctx.base.borrow_mut().resolve(0.0);
+    // 5. Call base.borrow_mut().resolve_frame(...) directly (simulating external blitz-shell View::redraw without calling Document::resolve)
+    ctx.base
+        .borrow_mut()
+        .resolve_frame(blitz_traits::time::Timestamp::ZERO);
     assert!(
         presence_events.borrow().is_empty(),
         "Transition should be running at t=0.0 and not yet emit completion"
@@ -1611,8 +1615,12 @@ fn test_hosted_window_step_hosted_frame_pump_external_animation_completion() {
         "is_animating must request host redraw in step_hosted_frame"
     );
 
-    // 6. Advance time externally: base.borrow_mut().resolve(0.2)
-    ctx.base.borrow_mut().resolve(0.2);
+    // 6. Advance time externally: base.borrow_mut().resolve_frame(0.2s)
+    ctx.base
+        .borrow_mut()
+        .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+            std::time::Duration::from_secs_f64(0.2),
+        ));
     assert!(
         !ctx.base.borrow().is_animating(),
         "BaseDocument must finish animating after 0.2s duration elapsed"
@@ -2234,7 +2242,9 @@ fn assert_capture_hook_alive(ctx: &TestContext, probes: &CaptureHookProbes) {
     let capture_before = probes.capture.borrow().len();
 
     ctx.doc
-        .handle_ui_event(UiEvent::PointerDown(capture_hook_test_pointer(420.0, 410.0)));
+        .handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(
+            capture_hook_test_pointer(420.0, 410.0),
+        )));
     assert_eq!(
         probes.dismiss.borrow().len(),
         dismiss_before + 1,
@@ -2246,7 +2256,9 @@ fn assert_capture_hook_alive(ctx: &TestContext, probes: &CaptureHookProbes) {
     ));
 
     ctx.doc
-        .handle_ui_event(UiEvent::KeyDown(capture_hook_test_escape()));
+        .handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(
+            capture_hook_test_escape(),
+        )));
     assert_eq!(
         probes.dismiss.borrow().len(),
         dismiss_before + 2,
@@ -2264,8 +2276,12 @@ fn assert_capture_hook_alive(ctx: &TestContext, probes: &CaptureHookProbes) {
         .expect("scroll_y must succeed");
 
     ctx.doc
-        .handle_ui_event(UiEvent::PointerMove(capture_hook_test_pointer(50.0, 50.0)));
-    ctx.doc.handle_ui_event(UiEvent::Wheel(capture_hook_test_wheel(50.0, 50.0, -20.0)));
+        .handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(
+            capture_hook_test_pointer(50.0, 50.0),
+        )));
+    ctx.doc.handle_ui_event(UiEvent::untimed(UiEventData::Wheel(
+        capture_hook_test_wheel(50.0, 50.0, -20.0),
+    )));
     oxidase::frame::tick(std::time::Duration::from_millis(16));
 
     let offset_after = block_on(ctx.doc.element_by_id("scroll-box").unwrap().scroll_y())
@@ -2593,7 +2609,7 @@ fn test_fm_ox_6_ime_is_composing_capture_dismiss_and_enter_guard() {
         .expect("watch_document_dismiss must succeed");
 
         // 1. Escape with is_composing: true -> capture sees is_composing=true, dismiss ignores it.
-        ctx.doc.handle_ui_event(UiEvent::KeyDown(BlitzKeyEvent {
+        ctx.doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(BlitzKeyEvent {
             key: Key::Named(NamedKey::Escape),
             code: Code::Escape,
             modifiers: Modifiers::empty(),
@@ -2602,7 +2618,7 @@ fn test_fm_ox_6_ime_is_composing_capture_dismiss_and_enter_guard() {
             is_composing: true,
             state: KeyState::Pressed,
             text: None,
-        }));
+        })));
         assert_eq!(
             captured.borrow().last(),
             Some(&CaptureEventKind::KeyDown {
@@ -2616,7 +2632,7 @@ fn test_fm_ox_6_ime_is_composing_capture_dismiss_and_enter_guard() {
         );
 
         // 2. NamedKey::Process with is_composing: false -> normalized to is_composing=true.
-        ctx.doc.handle_ui_event(UiEvent::KeyDown(BlitzKeyEvent {
+        ctx.doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(BlitzKeyEvent {
             key: Key::Named(NamedKey::Process),
             code: Code::Unidentified,
             modifiers: Modifiers::empty(),
@@ -2625,7 +2641,7 @@ fn test_fm_ox_6_ime_is_composing_capture_dismiss_and_enter_guard() {
             is_composing: false,
             state: KeyState::Pressed,
             text: None,
-        }));
+        })));
         assert_eq!(
             captured.borrow().last(),
             Some(&CaptureEventKind::KeyDown {
@@ -2636,7 +2652,7 @@ fn test_fm_ox_6_ime_is_composing_capture_dismiss_and_enter_guard() {
         assert!(dismissed.borrow().is_empty());
 
         // 3. Non-composing Escape -> capture sees is_composing=false AND dismiss emits Escape.
-        ctx.doc.handle_ui_event(UiEvent::KeyDown(BlitzKeyEvent {
+        ctx.doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(BlitzKeyEvent {
             key: Key::Named(NamedKey::Escape),
             code: Code::Escape,
             modifiers: Modifiers::empty(),
@@ -2645,7 +2661,7 @@ fn test_fm_ox_6_ime_is_composing_capture_dismiss_and_enter_guard() {
             is_composing: false,
             state: KeyState::Pressed,
             text: None,
-        }));
+        })));
         assert_eq!(
             captured.borrow().last(),
             Some(&CaptureEventKind::KeyDown {
@@ -2656,7 +2672,7 @@ fn test_fm_ox_6_ime_is_composing_capture_dismiss_and_enter_guard() {
         assert_eq!(*dismissed.borrow(), vec![DismissEvent::Escape]);
 
         // 4. Enter with is_composing: true must NOT arm armed_key_click.
-        ctx.doc.handle_ui_event(UiEvent::KeyDown(BlitzKeyEvent {
+        ctx.doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(BlitzKeyEvent {
             key: Key::Named(NamedKey::Enter),
             code: Code::Enter,
             modifiers: Modifiers::empty(),
@@ -2665,7 +2681,7 @@ fn test_fm_ox_6_ime_is_composing_capture_dismiss_and_enter_guard() {
             is_composing: true,
             state: KeyState::Pressed,
             text: None,
-        }));
+        })));
         let btn_el = ctx.doc.element_by_id("ime-btn").expect("ime-btn must exist");
         btn_el.click_sync().expect("click_sync must succeed");
         flush_pending_events(&ctx);
@@ -2683,7 +2699,7 @@ fn test_fm_ox_6_ime_is_composing_capture_dismiss_and_enter_guard() {
         );
 
         // 5. Non-composing Enter DOES arm armed_key_click -> subsequent click is trusted with detail=0.
-        ctx.doc.handle_ui_event(UiEvent::KeyDown(BlitzKeyEvent {
+        ctx.doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(BlitzKeyEvent {
             key: Key::Named(NamedKey::Enter),
             code: Code::Enter,
             modifiers: Modifiers::empty(),
@@ -2692,7 +2708,7 @@ fn test_fm_ox_6_ime_is_composing_capture_dismiss_and_enter_guard() {
             is_composing: false,
             state: KeyState::Pressed,
             text: None,
-        }));
+        })));
         let _ = btn_id;
         btn_el.click_sync().expect("click_sync must succeed");
         flush_pending_events(&ctx);

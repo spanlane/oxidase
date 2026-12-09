@@ -153,7 +153,7 @@ mod native_tests {
     use blitz_dom::{Attribute, BaseDocument, DocumentConfig, NodeId, QualName, ns};
     use blitz_traits::events::{
         BlitzKeyEvent, BlitzPointerEvent, BlitzPointerId, KeyState, MouseEventButton,
-        MouseEventButtons, PointerCoords, PointerDetails, UiEvent,
+        MouseEventButtons, PointerCoords, PointerDetails, UiEvent, UiEventData,
     };
     use dioxus::prelude::keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
     use oxidase::dom::Document;
@@ -421,7 +421,7 @@ mod native_tests {
             m.append_children(doc_root, &[html]);
             (inside_btn, outside_btn)
         };
-        base_doc.resolve(0.0);
+        base_doc.resolve_at_time_origin();
 
         let base_rc = Rc::new(RefCell::new(base_doc));
         let doc = Document::from_base(base_rc.clone());
@@ -446,20 +446,20 @@ mod native_tests {
             );
 
             // 2. Live mouse PointerDown + PointerUp -> Click pair must emit PointerDown ONCE (deduplicating Click)
-            doc.handle_ui_event(UiEvent::PointerDown(make_pointer_event(
+            doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(make_pointer_event(
                 BlitzPointerId::MOUSE,
                 MouseEventButton::Main,
                 MouseEventButtons::Primary,
                 340.0,
                 340.0,
-            )));
-            doc.handle_ui_event(UiEvent::PointerUp(make_pointer_event(
+            ))));
+            doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(make_pointer_event(
                 BlitzPointerId::MOUSE,
                 MouseEventButton::Main,
                 MouseEventButtons::None,
                 340.0,
                 340.0,
-            )));
+            ))));
             assert_eq!(
                 events.borrow().len(),
                 1,
@@ -496,21 +496,21 @@ mod native_tests {
             );
 
             // 5. Touch tap (< 10px) via live Blitz Finger PointerDown + PointerUp -> emits DismissEvent::Click
-            doc.handle_ui_event(UiEvent::PointerDown(make_pointer_event(
+            doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(make_pointer_event(
                 BlitzPointerId::finger(1),
                 MouseEventButton::Main,
                 MouseEventButtons::Primary,
                 340.0,
                 340.0,
-            )));
+            ))));
             assert_eq!(events.borrow().len(), 1);
-            doc.handle_ui_event(UiEvent::PointerUp(make_pointer_event(
+            doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(make_pointer_event(
                 BlitzPointerId::finger(1),
                 MouseEventButton::Main,
                 MouseEventButtons::None,
                 343.0,
                 344.0,
-            )));
+            ))));
             assert_eq!(
                 events.borrow().len(),
                 2,
@@ -524,7 +524,7 @@ mod native_tests {
             // 6. Keyboard Enter on focused outside button -> synthesizes Click(detail=0) -> emits DismissEvent::Click
             base_rc.borrow_mut().set_focus_to(outside_btn_id);
             events.borrow_mut().clear();
-            doc.handle_ui_event(UiEvent::KeyDown(BlitzKeyEvent {
+            doc.handle_ui_event(UiEvent::untimed(UiEventData::KeyDown(BlitzKeyEvent {
                 key: Key::Named(NamedKey::Enter),
                 code: Code::Enter,
                 modifiers: Modifiers::empty(),
@@ -533,7 +533,7 @@ mod native_tests {
                 is_composing: false,
                 state: KeyState::Pressed,
                 text: None,
-            }));
+            })));
             assert_eq!(events.borrow().len(), 1);
             assert!(matches!(
                 &events.borrow()[0],
@@ -714,7 +714,7 @@ mod native_tests {
             m.append_children(doc_root, &[html]);
             (label, input)
         };
-        base_doc.resolve(0.0);
+        base_doc.resolve_at_time_origin();
 
         let base_rc = Rc::new(RefCell::new(base_doc));
 

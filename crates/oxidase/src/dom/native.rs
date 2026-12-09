@@ -634,7 +634,7 @@ impl Document {
             let measured = base.with_node_animations_suspended(node_id, |base| {
                 base.set_style_property(node_id, "transition", "none");
                 base.set_style_property(node_id, "height", "auto");
-                base.resolve_layout_for_measurement();
+                base.resolve_at_frame_time();
 
                 let measured = base
                     .get_node(node_id)
@@ -648,7 +648,7 @@ impl Document {
                     node.set_restyle_hint(blitz_dom::RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
                 }
                 base.set_style_property(node_id, "transition", "none");
-                base.resolve_layout_for_measurement();
+                base.resolve_at_frame_time();
 
                 if let Some(node) = base.get_node_mut(node_id) {
                     if let Some(el) = node.element_data_mut() {
@@ -686,7 +686,7 @@ impl Document {
         let measured = base.with_node_animations_suspended(node_id, |base| {
             base.mutate()
                 .set_attribute(node_id, style_qname.clone(), &auto_css);
-            base.resolve_layout_for_measurement();
+            base.resolve_at_frame_time();
 
             let measured = base
                 .get_node(node_id)
@@ -695,7 +695,7 @@ impl Document {
 
             base.mutate()
                 .set_attribute(node_id, style_qname.clone(), &restore_no_transition_css);
-            base.resolve_layout_for_measurement();
+            base.resolve_at_frame_time();
 
             match prev_style_attr {
                 Some((qname, exact_val)) => {
@@ -760,7 +760,7 @@ impl Document {
             let measured = base.with_node_animations_suspended(node_id, |base| {
                 base.set_style_property(node_id, "transition", "none");
                 base.set_style_property(node_id, "animation", "none");
-                base.resolve_layout_for_measurement();
+                base.resolve_at_frame_time();
 
                 let measured = base
                     .get_node(node_id)
@@ -801,7 +801,7 @@ impl Document {
         let measured = base.with_node_animations_suspended(node_id, |base| {
             base.mutate()
                 .set_attribute(node_id, style_qname.clone(), &no_anim_css);
-            base.resolve_layout_for_measurement();
+            base.resolve_at_frame_time();
 
             let measured = base
                 .get_node(node_id)
@@ -1027,7 +1027,13 @@ impl Document {
     pub fn resolve(&self, current_time_for_animations: f64) {
         if let Some(base) = self.get_base() {
             let prev_seq = base.borrow().animation_event_seq();
-            base.borrow_mut().resolve(current_time_for_animations);
+            {
+                let mut base_mut = base.borrow_mut();
+                let requested = base_mut.time_origin()
+                    + std::time::Duration::from_secs_f64(current_time_for_animations.max(0.0));
+                let frame_time = requested.max(base_mut.frame_time());
+                base_mut.resolve_frame(frame_time);
+            }
             let cur_seq = base.borrow().animation_event_seq();
             self.last_synced_seq.set(cur_seq);
             self.sync_animation_observers(prev_seq);

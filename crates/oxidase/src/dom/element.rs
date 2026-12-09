@@ -104,50 +104,11 @@ impl Element {
                 let Ok(base) = doc.try_borrow() else {
                     return Ok(None);
                 };
-                let Some(node) = base.get_node(*node_id) else {
+                let Some(rect) = base.bounding_client_rect(*node_id) else {
                     return Ok(None);
                 };
-                let layout = node.final_layout();
-                let width = layout.size.width as f64;
-                let height = layout.size.height as f64;
-                let mut x = layout.location.x as f64;
-                let mut y = layout.location.y as f64;
 
-                let is_target_fixed = node.taffy_position() == blitz_dom::taffy::Position::Fixed;
-                if !is_target_fixed {
-                    let root_id = base.root_node().id;
-                    let mut current_parent = node.parent;
-                    let mut hit_fixed_ancestor = false;
-                    while let Some(parent_id) = current_parent {
-                        if parent_id == root_id {
-                            break;
-                        }
-                        if let Some(parent_node) = base.get_node(parent_id) {
-                            let parent_layout = parent_node.final_layout();
-                            if parent_node.taffy_position() == blitz_dom::taffy::Position::Fixed {
-                                x +=
-                                    parent_layout.location.x as f64 - parent_node.scroll_offset().x;
-                                y +=
-                                    parent_layout.location.y as f64 - parent_node.scroll_offset().y;
-                                hit_fixed_ancestor = true;
-                                break;
-                            }
-                            x += parent_layout.location.x as f64 - parent_node.scroll_offset().x;
-                            y += parent_layout.location.y as f64 - parent_node.scroll_offset().y;
-                            current_parent = parent_node.parent;
-                        } else {
-                            break;
-                        }
-                    }
-
-                    if !hit_fixed_ancestor {
-                        let vp_scroll = base.viewport_scroll();
-                        x -= vp_scroll.x;
-                        y -= vp_scroll.y;
-                    }
-                }
-
-                Ok(Some(Rect::new(x, y, width, height)))
+                Ok(Some(Rect::new(rect.x, rect.y, rect.width, rect.height)))
             }
             #[cfg(target_arch = "wasm32")]
             ElementTarget::Web(el) => {
@@ -787,10 +748,12 @@ impl Element {
                         node.synthetic_click_event(
                             dioxus::prelude::keyboard_types::Modifiers::empty(),
                         );
+                    let frame_time = base.frame_time();
                     base.queue_event(blitz_traits::events::DomEvent::new(
                         nid,
                         click_data,
                         blitz_traits::events::EventDispatchSource::Script,
+                        frame_time,
                     ));
                     crate::frame::native::request_host_redraw();
                     Ok(())
@@ -803,10 +766,12 @@ impl Element {
                             let click_data = node.synthetic_click_event(
                                 dioxus::prelude::keyboard_types::Modifiers::empty(),
                             );
+                            let frame_time = base.frame_time();
                             base.queue_event(blitz_traits::events::DomEvent::new(
                                 nid,
                                 click_data,
                                 blitz_traits::events::EventDispatchSource::Script,
+                                frame_time,
                             ));
                             crate::frame::native::request_host_redraw();
                         }
@@ -1653,7 +1618,7 @@ fn ensure_native_text_input_initialized(
         return true;
     }
     if matches!(&*el.name.local, "input" | "textarea") {
-        base.resolve_layout_for_measurement();
+        base.resolve_at_frame_time();
     }
     base.get_node(node_id)
         .and_then(|n| n.element_data())

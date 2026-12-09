@@ -124,7 +124,7 @@ mod native {
                 "https://example.test/first.png".into(),
                 Bytes::copy_from_slice(PNG),
             );
-            base.borrow_mut().resolve(0.0);
+            base.borrow_mut().resolve_frame(blitz_traits::time::Timestamp::ZERO);
             document.pump_hosted_observers();
             assert_eq!(
                 &*statuses.borrow(),
@@ -160,7 +160,7 @@ mod native {
                 "https://example.test/missing.svg".into(),
                 "not found".into(),
             );
-            base.borrow_mut().resolve(0.0);
+            base.borrow_mut().resolve_frame(blitz_traits::time::Timestamp::ZERO);
             document.pump_hosted_observers();
             assert_eq!(
                 &*errors.borrow(),
@@ -180,7 +180,7 @@ mod native {
                 "https://example.test/vector.svg".into(),
                 Bytes::copy_from_slice(SVG),
             );
-            base.borrow_mut().resolve(0.0);
+            base.borrow_mut().resolve_frame(blitz_traits::time::Timestamp::ZERO);
             document.pump_hosted_observers();
             assert_eq!(
                 &*svg.borrow(),
@@ -201,7 +201,7 @@ mod native {
                 data_url.into(),
                 Bytes::copy_from_slice(PNG),
             );
-            base.borrow_mut().resolve(0.0);
+            base.borrow_mut().resolve_frame(blitz_traits::time::Timestamp::ZERO);
             document.pump_hosted_observers();
             assert_eq!(
                 &*data.borrow(),
@@ -237,14 +237,14 @@ mod native {
                 "https://example.test/before.svg".into(),
                 Bytes::copy_from_slice(SVG),
             );
-            base.borrow_mut().resolve(0.0);
+            base.borrow_mut().resolve_frame(blitz_traits::time::Timestamp::ZERO);
             document.pump_hosted_observers();
             assert_eq!(&*replacement.borrow(), &[ImageLoadStatus::Loading]);
             take_request(&provider, "after.svg").bytes(
                 "https://example.test/after.svg".into(),
                 Bytes::copy_from_slice(SVG),
             );
-            base.borrow_mut().resolve(0.0);
+            base.borrow_mut().resolve_frame(blitz_traits::time::Timestamp::ZERO);
             document.pump_hosted_observers();
             assert_eq!(
                 &*replacement.borrow(),
@@ -265,7 +265,7 @@ mod native {
                 "https://example.test/dropped.png".into(),
                 Bytes::copy_from_slice(PNG),
             );
-            base.borrow_mut().resolve(0.0);
+            base.borrow_mut().resolve_frame(blitz_traits::time::Timestamp::ZERO);
             document.pump_hosted_observers();
             assert_eq!(&*dropped.borrow(), &[ImageLoadStatus::Loading]);
         });
@@ -309,7 +309,7 @@ mod native {
             "https://first.test/same.png".into(),
             Bytes::copy_from_slice(PNG),
         );
-        first_base.borrow_mut().resolve(0.0);
+        first_base.borrow_mut().resolve_frame(blitz_traits::time::Timestamp::ZERO);
         first_document.pump_hosted_observers();
         assert_eq!(
             &*first.borrow(),

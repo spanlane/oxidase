@@ -71,7 +71,7 @@ fn create_test_blitz_document() -> (Document, blitz_dom::NodeId) {
     };
 
     // Resolve layout first so the initial viewport scroll is not reset by layout.
-    base_doc.resolve(0.0);
+    base_doc.resolve_at_time_origin();
     base_doc.set_viewport_scroll(blitz_dom::Point { x: 10.0, y: 20.0 });
 
     let doc = Document::from_base(Rc::new(RefCell::new(base_doc)));

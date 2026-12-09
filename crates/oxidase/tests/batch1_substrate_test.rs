@@ -32,7 +32,7 @@ mod native_tests {
     };
     use blitz_traits::events::{
         BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, PointerCoords,
-        PointerDetails, UiEvent,
+        PointerDetails, UiEvent, UiEventData,
     };
     use oxidase::dom::observer::{CaptureEventKind, observe_capture_events};
     use std::cell::RefCell;
@@ -142,34 +142,34 @@ mod native_tests {
         .expect("observe_pointer_up via dom::observer must succeed");
         let guard_reexport = observe_pointer_up(|| {}).expect("re-exported observe_pointer_up must succeed");
 
-        doc.handle_ui_event(UiEvent::PointerDown(mk_pe(
+        doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(mk_pe(
             20.0,
             20.0,
             MouseEventButtons::Primary,
-        )));
+        ))));
         assert_eq!(*count.borrow(), 0);
 
-        doc.handle_ui_event(UiEvent::PointerUp(mk_pe(
+        doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(mk_pe(
             20.0,
             20.0,
             MouseEventButtons::None,
-        )));
+        ))));
         assert_eq!(*count.borrow(), 1);
 
-        doc.handle_ui_event(UiEvent::PointerUp(mk_pe(
+        doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(mk_pe(
             50.0,
             50.0,
             MouseEventButtons::None,
-        )));
+        ))));
         assert_eq!(*count.borrow(), 2);
 
         drop(guard);
         drop(guard_reexport);
-        doc.handle_ui_event(UiEvent::PointerUp(mk_pe(
+        doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(mk_pe(
             50.0,
             50.0,
             MouseEventButtons::None,
-        )));
+        ))));
         assert_eq!(
             *count.borrow(),
             2,

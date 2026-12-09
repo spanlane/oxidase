@@ -125,7 +125,7 @@ fn test_native_element_scroll_metrics_and_measure_without_animation() {
         mutator.append_children(doc_root, &[html_id]);
     }
 
-    base_doc.borrow_mut().resolve(0.0);
+    base_doc.borrow_mut().resolve_frame(blitz_traits::time::Timestamp::ZERO);
 
     Document::with_current(doc.clone(), || {
         let el = doc.element_by_id("scroll-box").expect("scroll-box found");
@@ -256,7 +256,10 @@ fn test_native_measure_without_animation_uses_last_animation_time_and_preserves_
 
     let doc = Document::from_base(base_doc.clone());
     doc.resolve(42.0);
-    assert_eq!(base_doc.borrow().last_animation_time(), 42.0);
+    assert_eq!(
+        base_doc.borrow().frame_time(),
+        blitz_traits::time::Timestamp::from_duration(std::time::Duration::from_secs_f64(42.0))
+    );
 
     let prev_anim_len = base_doc.borrow().pending_animation_events.len();
     assert!(
@@ -278,9 +281,9 @@ fn test_native_measure_without_animation_uses_last_animation_time_and_preserves_
     {
         let base = base_doc.borrow();
         assert_eq!(
-            base.last_animation_time(),
-            42.0,
-            "measure_without_animation must reuse base.last_animation_time() rather than wallclock time"
+            base.frame_time(),
+            blitz_traits::time::Timestamp::from_duration(std::time::Duration::from_secs_f64(42.0)),
+            "measure_without_animation must reuse base.frame_time() rather than wallclock time"
         );
         assert_eq!(
             base.pending_animation_events.len(),
@@ -444,7 +447,9 @@ fn test_native_transition_observer_no_animation_gated_by_resolve_generation() {
         );
 
         // Advance BaseDocument resolve_generation externally, then register a second observer on the same target.
-        base_doc.borrow_mut().resolve(0.1);
+        base_doc.borrow_mut().resolve_frame(
+            blitz_traits::time::Timestamp::from_duration(std::time::Duration::from_secs_f64(0.1)),
+        );
         assert_eq!(base_doc.borrow().resolve_generation(), gen_before + 1);
 
         let events_late = Rc::new(RefCell::new(Vec::new()));
@@ -555,7 +560,7 @@ fn test_native_wheel_scroll_observer_deferred_outside_base_borrow() {
     use blitz_traits::events::{
         BlitzPointerEvent, BlitzPointerId, BlitzWheelDelta, BlitzWheelEvent, BlitzWheelPhase,
         BlitzWheelSource, MouseEventButton, MouseEventButtons, PointerCoords, PointerDetails,
-        UiEvent,
+        UiEvent, UiEventData,
     };
     use dioxus::prelude::keyboard_types::Modifiers;
     use oxidase::dom::observer::observe_element_scroll;
@@ -669,7 +674,7 @@ fn test_native_wheel_scroll_observer_deferred_outside_base_borrow() {
             screen_x: 50.0,
             screen_y: 50.0,
         };
-        doc.handle_ui_event(UiEvent::PointerMove(BlitzPointerEvent {
+        doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(BlitzPointerEvent {
             id: BlitzPointerId::MOUSE,
             is_primary: true,
             coords,
@@ -679,8 +684,8 @@ fn test_native_wheel_scroll_observer_deferred_outside_base_borrow() {
             details: PointerDetails::default(),
             element: Default::default(),
             active_pointers: Default::default(),
-        }));
-        doc.handle_ui_event(UiEvent::Wheel(BlitzWheelEvent {
+        })));
+        doc.handle_ui_event(UiEvent::untimed(UiEventData::Wheel(BlitzWheelEvent {
             delta: BlitzWheelDelta::Pixels(0.0, -40.0),
             phase: BlitzWheelPhase::Moved,
             source: BlitzWheelSource::Wheel,
@@ -688,7 +693,7 @@ fn test_native_wheel_scroll_observer_deferred_outside_base_borrow() {
             buttons: MouseEventButtons::empty(),
             mods: Modifiers::empty(),
             element: Default::default(),
-        }));
+        })));
 
         assert!(
             observed_scroll_top.get().is_none(),

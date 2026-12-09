@@ -861,7 +861,7 @@ mod tests {
         use blitz_dom::{BaseDocument, DocumentConfig, QualName, local_name, ns};
         use blitz_traits::events::{
             BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, PointerCoords,
-            PointerDetails, UiEvent,
+            PointerDetails, UiEvent, UiEventData,
         };
         use dioxus::html::PointerData;
         use std::cell::RefCell;
@@ -935,11 +935,11 @@ mod tests {
         };
 
         // 1. Press down inside toast so mouse pointer (id=1) is active with Primary button
-        native_doc.handle_ui_event(UiEvent::PointerDown(mk_pe(
+        native_doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(mk_pe(
             25.0,
             25.0,
             MouseEventButtons::Primary,
-        )));
+        ))));
 
         let toast_el = native_doc
             .element_by_id("toast-1")
@@ -968,11 +968,11 @@ mod tests {
         assert!(toast_el.has_pointer_capture(pid));
 
         // Dispatch PointerMove outside toast bounds: passive observer still receives coordinates without stealing capture
-        native_doc.handle_ui_event(UiEvent::PointerMove(mk_pe(
+        native_doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(mk_pe(
             350.0,
             420.0,
             MouseEventButtons::Primary,
-        )));
+        ))));
         assert_eq!(*moves.borrow(), vec![(350.0, 420.0)]);
         assert!(toast_el.has_pointer_capture(pid));
 
@@ -981,18 +981,18 @@ mod tests {
             .expect("release_pointer_capture must succeed");
         assert!(!toast_el.has_pointer_capture(pid));
 
-        native_doc.handle_ui_event(UiEvent::PointerUp(mk_pe(
+        native_doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(mk_pe(
             350.0,
             420.0,
             MouseEventButtons::None,
-        )));
+        ))));
 
         drop(move_guard);
-        native_doc.handle_ui_event(UiEvent::PointerMove(mk_pe(
+        native_doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(mk_pe(
             400.0,
             450.0,
             MouseEventButtons::None,
-        )));
+        ))));
         assert_eq!(
             *moves.borrow(),
             vec![(350.0, 420.0)],
