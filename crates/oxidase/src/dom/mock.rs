@@ -199,6 +199,14 @@ impl Document {
     #[inline]
     pub fn pump_hosted_observers(&self) {}
 
+    #[inline]
+    pub(crate) fn advance_observer_frame(&self) {}
+
+    #[inline]
+    pub(crate) fn has_pending_transition_work(&self) -> bool {
+        false
+    }
+
     /// Deterministically updates a mock image state and notifies active image watchers.
     pub fn set_image_load_status(&self, src: &str, status: crate::dom::observer::ImageLoadStatus) {
         let status = MOCK_IMAGE_STATES.with(|cell| {

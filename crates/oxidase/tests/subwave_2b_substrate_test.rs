@@ -261,7 +261,19 @@ fn test_native_measure_without_animation_uses_last_animation_time_and_preserves_
         blitz_traits::time::Timestamp::from_duration(std::time::Duration::from_secs_f64(42.0))
     );
 
-    let prev_anim_len = base_doc.borrow().pending_animation_events.len();
+    fn peek_pending_events(base: &mut BaseDocument) -> Vec<blitz_traits::events::DomEvent> {
+        let mut drained = Vec::new();
+        while let Some(ev) = base.pop_pending_event() {
+            drained.push(ev);
+        }
+        let snapshot = drained.clone();
+        for ev in drained {
+            base.queue_event(ev);
+        }
+        snapshot
+    }
+
+    let prev_anim_len = peek_pending_events(&mut base_doc.borrow_mut()).len();
     assert!(
         prev_anim_len >= 2,
         "initial resolve must queue AnimationStart events for both elements"
@@ -279,36 +291,36 @@ fn test_native_measure_without_animation_uses_last_animation_time_and_preserves_
     assert_eq!(dims, (120.0, 60.0));
 
     {
-        let base = base_doc.borrow();
+        let mut base = base_doc.borrow_mut();
         assert_eq!(
             base.frame_time(),
             blitz_traits::time::Timestamp::from_duration(std::time::Duration::from_secs_f64(42.0)),
             "measure_without_animation must reuse base.frame_time() rather than wallclock time"
         );
         assert_eq!(
-            base.pending_animation_events.len(),
+            peek_pending_events(&mut base).len(),
             prev_anim_len,
-            "resolve_layout_for_measurement must not queue pending_animation_events during measurement"
+            "measurement probe must not queue pending events during measurement"
         );
     }
 
     // Subsequent frame resolve emits the unrelated node's deferred AnimationCancel without spurious events for the measured node.
     doc.resolve(42.0);
-    let base = base_doc.borrow();
+    let events = peek_pending_events(&mut base_doc.borrow_mut());
     assert!(
-        base.pending_animation_events.len() > prev_anim_len,
+        events.len() > prev_anim_len,
         "unrelated node's deferred animation event must be emitted on the next resolve"
     );
     assert!(
-        base.pending_animation_events[prev_anim_len..].iter().any(
-            |ev| ev.node_id == other_id && matches!(ev.event, DomEventData::AnimationCancel(_))
-        ),
+        events[prev_anim_len..]
+            .iter()
+            .any(|ev| ev.target == other_id && matches!(ev.data, DomEventData::AnimationCancel(_))),
         "unrelated node's AnimationCancel event must be emitted on subsequent resolve"
     );
     assert!(
-        !base.pending_animation_events[prev_anim_len..]
+        !events[prev_anim_len..]
             .iter()
-            .any(|ev| ev.node_id == measured_id),
+            .any(|ev| ev.target == measured_id),
         "measurement probe must not emit spurious events for measured node on subsequent resolve"
     );
 }
@@ -368,10 +380,10 @@ fn test_native_is_element_animating_reflects_active_animations_and_transitions()
 
     doc.resolve(0.0);
     assert!(doc.is_element_animating("anim-el"));
-    assert!(base_doc.borrow().node_has_active_animations(anim_id));
+    assert!(base_doc.borrow().has_active_animations(anim_id));
     assert!(!doc.is_element_animating("trans-el"));
     assert!(!doc.is_element_animating("static-el"));
-    assert!(!base_doc.borrow().node_has_active_animations(static_id));
+    assert!(!base_doc.borrow().has_active_animations(static_id));
     assert!(!doc.is_element_animating("nonexistent"));
 
     doc.resolve(0.6);
@@ -383,7 +395,7 @@ fn test_native_is_element_animating_reflects_active_animations_and_transitions()
         .set_style_property(trans_id, "opacity", "0");
     doc.resolve(1.0);
     assert!(doc.is_element_animating("trans-el"));
-    assert!(base_doc.borrow().node_has_active_transitions(trans_id));
+    assert!(base_doc.borrow().has_active_animations(trans_id));
 
     doc.resolve(1.6);
     assert!(!doc.is_element_animating("trans-el"));
@@ -428,8 +440,6 @@ fn test_native_transition_observer_no_animation_gated_by_resolve_generation() {
 
     let doc = Document::from_base(base_doc.clone());
     doc.resolve(0.0);
-    let gen_before = base_doc.borrow().resolve_generation();
-    assert!(gen_before >= 1);
 
     Document::with_current(doc.clone(), || {
         let events_early = Rc::new(RefCell::new(Vec::new()));
@@ -439,18 +449,32 @@ fn test_native_transition_observer_no_animation_gated_by_resolve_generation() {
         })
         .expect("observe_transition_lifecycle must succeed");
 
-        // Pumping observers before resolve() advances resolve_generation must NOT fire NoAnimation.
+        // FM-3: scrolling between registration and next resolve/frame must NOT emit NoAnimation.
+        base_doc
+            .borrow_mut()
+            .set_viewport_scroll(blitz_dom::Point { x: 0.0, y: 24.0 });
         doc.pump_hosted_observers();
         assert!(
             events_early.borrow().is_empty(),
-            "NoAnimation must not fire before resolve() advances resolve_generation"
+            "FM-3: scrolling must not trigger NoAnimation before the next resolve/frame"
         );
 
-        // Advance BaseDocument resolve_generation externally, then register a second observer on the same target.
+        // FM-4: pumping observers before resolve() / step_hosted_frame() must NOT fire NoAnimation.
+        doc.pump_hosted_observers();
+        assert!(
+            events_early.borrow().is_empty(),
+            "NoAnimation must not fire before a post-registration resolve or hosted frame"
+        );
+
+        // Advance one resolve + register a second observer on the same target at the new frame epoch.
         base_doc.borrow_mut().resolve_frame(
             blitz_traits::time::Timestamp::from_duration(std::time::Duration::from_secs_f64(0.1)),
         );
-        assert_eq!(base_doc.borrow().resolve_generation(), gen_before + 1);
+        oxidase::launch::step_hosted_frame();
+        assert_eq!(
+            *events_early.borrow(),
+            vec![TransitionLifecycleEvent::NoAnimation]
+        );
 
         let events_late = Rc::new(RefCell::new(Vec::new()));
         let late_clone = events_late.clone();
@@ -459,18 +483,14 @@ fn test_native_transition_observer_no_animation_gated_by_resolve_generation() {
         })
         .expect("second observe_transition_lifecycle must succeed");
 
-        // Only the earlier-generation observer fires; the same-generation observer remains pending.
+        // Same-frame observer remains pending on immediate pump.
         doc.pump_hosted_observers();
-        assert_eq!(
-            *events_early.borrow(),
-            vec![TransitionLifecycleEvent::NoAnimation]
-        );
         assert!(
             events_late.borrow().is_empty(),
-            "same-generation observer for the same target_id must not be dropped or fired prematurely"
+            "same-frame observer for the same target_id must not be dropped or fired prematurely"
         );
 
-        // Advancing resolve_generation again fires NoAnimation for the second observer.
+        // Advancing another resolve fires NoAnimation for the second observer.
         doc.resolve(0.2);
         assert_eq!(
             *events_late.borrow(),

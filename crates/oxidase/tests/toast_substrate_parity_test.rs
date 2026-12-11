@@ -279,7 +279,7 @@ mod native_tests {
             })
             .expect("observe_element_resize must succeed");
 
-            assert!(base.borrow().pending_animation_events.is_empty());
+            assert!(!base.borrow().has_pending_events());
 
             // Measure natural auto height through CSS height clamp (40px) + transform: scale(0.9) + transition
             let natural_h = doc
@@ -316,8 +316,8 @@ mod native_tests {
                 "Inline style attribute must be restored verbatim"
             );
             assert!(
-                base.borrow().pending_animation_events.is_empty(),
-                "pending_animation_events must stay clean after measure_auto_height"
+                !base.borrow().has_pending_events(),
+                "pending_events must stay clean after measure_auto_height"
             );
             assert!(
                 !doc.is_animating(),
@@ -334,7 +334,7 @@ mod native_tests {
                 (doc.measure_rect("clamped-toast").unwrap().height - 36.0).abs() < 0.01,
                 "Subsequent resolve must keep scaled height at 36px without transitioning"
             );
-            assert!(base.borrow().pending_animation_events.is_empty());
+            assert!(!base.borrow().has_pending_events());
             assert!(
                 resize_events.borrow().is_empty(),
                 "measure_auto_height probe must not trigger ResizeObserver notifications"

@@ -146,6 +146,43 @@ mod tests {
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+    fn queue_test_dom_event(
+        base: &mut blitz_dom::BaseDocument,
+        target: blitz_dom::NodeId,
+        data: blitz_traits::events::DomEventData,
+    ) {
+        let ts = base.frame_time();
+        base.queue_event(blitz_traits::events::DomEvent::new(
+            target,
+            data,
+            blitz_traits::events::EventDispatchSource::UserAgent,
+            ts,
+        ));
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+    fn peek_test_pending_events(
+        base: &mut blitz_dom::BaseDocument,
+    ) -> Vec<blitz_traits::events::DomEvent> {
+        let mut drained = Vec::new();
+        while let Some(ev) = base.pop_pending_event() {
+            drained.push(ev);
+        }
+        let snapshot = drained.clone();
+        for ev in drained {
+            base.queue_event(ev);
+        }
+        snapshot
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+    fn flush_test_pending_events(base: &std::rc::Rc<std::cell::RefCell<blitz_dom::BaseDocument>>) {
+        let mut doc_handle = base.clone();
+        blitz_dom::EventDriver::new(&mut doc_handle, blitz_dom::NoopEventHandler)
+            .flush_pending_events();
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
     #[test]
     fn test_native_sync_animation_observers_non_destructive() {
         use crate::dom::observer::{TransitionLifecycleEvent, observe_transition_lifecycle};
@@ -188,12 +225,13 @@ mod tests {
         .expect("observe_transition_lifecycle must succeed");
 
         // Push AnimationEnd event to Blitz's pending queue
-        base_doc.borrow_mut().push_animation_event(
+        queue_test_dom_event(
+            &mut base_doc.borrow_mut(),
             target_node_id,
             DomEventData::AnimationEnd(BlitzAnimationEvent {
                 animation_name: "fade-in".to_string(),
                 elapsed_time: 1.0,
-                pseudo_element: blitz_traits::SmolStr::default(),
+                pseudo_element: String::new(),
             }),
         );
 
@@ -209,7 +247,7 @@ mod tests {
         );
 
         // Verification 2: Non-destructive - queue is NOT drained or cleared
-        assert_eq!(base_doc.borrow().pending_animation_events.len(), 1);
+        assert_eq!(peek_test_pending_events(&mut base_doc.borrow_mut()).len(), 1);
 
         // Re-register observer for subsequent event (transition observers are one-shot)
         let el_clone2 = events_log.clone();
@@ -223,12 +261,13 @@ mod tests {
         assert_eq!(events_log.borrow().len(), 1);
 
         // Push AnimationCancel event
-        base_doc.borrow_mut().push_animation_event(
+        queue_test_dom_event(
+            &mut base_doc.borrow_mut(),
             target_node_id,
             DomEventData::AnimationCancel(BlitzAnimationEvent {
                 animation_name: "slide-out".to_string(),
                 elapsed_time: 0.5,
-                pseudo_element: blitz_traits::SmolStr::default(),
+                pseudo_element: String::new(),
             }),
         );
 
@@ -248,8 +287,8 @@ mod tests {
             ]
         );
 
-        // Verification 4: Both events remain preserved in pending_animation_events for flush_animation_events()
-        assert_eq!(base_doc.borrow().pending_animation_events.len(), 2);
+        // Verification 4: Both events remain preserved in pending_events for EventDriver flush
+        assert_eq!(peek_test_pending_events(&mut base_doc.borrow_mut()).len(), 2);
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
@@ -295,12 +334,13 @@ mod tests {
         .expect("observe_transition_lifecycle must succeed");
 
         // Push TransitionEnd event to Blitz's pending queue
-        base_doc.borrow_mut().push_animation_event(
+        queue_test_dom_event(
+            &mut base_doc.borrow_mut(),
             target_node_id,
             DomEventData::TransitionEnd(BlitzTransitionEvent {
                 property_name: "opacity".to_string(),
                 elapsed_time: 0.1,
-                pseudo_element: blitz_traits::SmolStr::default(),
+                pseudo_element: String::new(),
             }),
         );
 
@@ -316,7 +356,7 @@ mod tests {
         );
 
         // Verification 2: Non-destructive - queue is NOT drained or cleared
-        assert_eq!(base_doc.borrow().pending_animation_events.len(), 1);
+        assert_eq!(peek_test_pending_events(&mut base_doc.borrow_mut()).len(), 1);
 
         // Re-register observer for subsequent event (transition observers are one-shot)
         let el_clone2 = events_log.clone();
@@ -330,12 +370,13 @@ mod tests {
         assert_eq!(events_log.borrow().len(), 1);
 
         // Push TransitionCancel event
-        base_doc.borrow_mut().push_animation_event(
+        queue_test_dom_event(
+            &mut base_doc.borrow_mut(),
             target_node_id,
             DomEventData::TransitionCancel(BlitzTransitionEvent {
                 property_name: "transform".to_string(),
                 elapsed_time: 0.05,
-                pseudo_element: blitz_traits::SmolStr::default(),
+                pseudo_element: String::new(),
             }),
         );
 
@@ -355,8 +396,8 @@ mod tests {
             ]
         );
 
-        // Verification 4: Both events remain preserved in pending_animation_events for flush_animation_events()
-        assert_eq!(base_doc.borrow().pending_animation_events.len(), 2);
+        // Verification 4: Both events remain preserved in pending_events for EventDriver flush
+        assert_eq!(peek_test_pending_events(&mut base_doc.borrow_mut()).len(), 2);
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
@@ -405,12 +446,13 @@ mod tests {
         })
         .expect("observe_transition_lifecycle must succeed");
 
-        base_doc.borrow_mut().push_animation_event(
+        queue_test_dom_event(
+            &mut base_doc.borrow_mut(),
             target_node_id,
             DomEventData::AnimationEnd(BlitzAnimationEvent {
                 animation_name: "reentrant-anim".to_string(),
                 elapsed_time: 1.0,
-                pseudo_element: blitz_traits::SmolStr::default(),
+                pseudo_element: String::new(),
             }),
         );
 
@@ -466,12 +508,13 @@ mod tests {
         })
         .expect("observe_transition_lifecycle must succeed");
 
-        base_doc.borrow_mut().push_animation_event(
+        queue_test_dom_event(
+            &mut base_doc.borrow_mut(),
             target_node_id,
             DomEventData::AnimationEnd(BlitzAnimationEvent {
                 animation_name: "zoom-in".to_string(),
                 elapsed_time: 0.25,
-                pseudo_element: blitz_traits::SmolStr::default(),
+                pseudo_element: String::new(),
             }),
         );
 
@@ -483,7 +526,7 @@ mod tests {
                 animation_name: "zoom-in".to_string(),
             }]
         );
-        assert_eq!(base_doc.borrow().pending_animation_events.len(), 1);
+        assert_eq!(peek_test_pending_events(&mut base_doc.borrow_mut()).len(), 1);
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
@@ -554,12 +597,13 @@ mod tests {
         .expect("observe_transition_lifecycle must succeed");
 
         // External resolve / event queueing
-        base_doc.borrow_mut().push_animation_event(
+        queue_test_dom_event(
+            &mut base_doc.borrow_mut(),
             target_node_id,
             DomEventData::AnimationEnd(BlitzAnimationEvent {
                 animation_name: "pump-anim-1".to_string(),
                 elapsed_time: 0.1,
-                pseudo_element: blitz_traits::SmolStr::default(),
+                pseudo_element: String::new(),
             }),
         );
 
@@ -573,7 +617,7 @@ mod tests {
             }]
         );
         // Non-destructive: queue is not drained
-        assert_eq!(base_doc.borrow().pending_animation_events.len(), 1);
+        assert_eq!(peek_test_pending_events(&mut base_doc.borrow_mut()).len(), 1);
 
         // Subsequent pump without new events should be idempotent (no duplicated callbacks)
         native_doc.pump_hosted_observers();
@@ -587,12 +631,13 @@ mod tests {
         .expect("observe_transition_lifecycle must succeed");
 
         // Second external event queued
-        base_doc.borrow_mut().push_animation_event(
+        queue_test_dom_event(
+            &mut base_doc.borrow_mut(),
             target_node_id,
             DomEventData::AnimationEnd(BlitzAnimationEvent {
                 animation_name: "pump-anim-2".to_string(),
                 elapsed_time: 0.2,
-                pseudo_element: blitz_traits::SmolStr::default(),
+                pseudo_element: String::new(),
             }),
         );
 
@@ -609,11 +654,11 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(base_doc.borrow().pending_animation_events.len(), 2);
+        assert_eq!(peek_test_pending_events(&mut base_doc.borrow_mut()).len(), 2);
 
-        // Drain queue externally (simulating flush_animation_events)
-        base_doc.borrow_mut().flush_animation_events(|_| {});
-        assert_eq!(base_doc.borrow().pending_animation_events.len(), 0);
+        // Drain queue externally via EventDriver (simulating DioxusDocument::poll flush)
+        flush_test_pending_events(&base_doc);
+        assert!(!base_doc.borrow().has_pending_events());
 
         // Pumping after drain preserves monotonic sequence cursor without panic
         native_doc.pump_hosted_observers();
@@ -626,12 +671,13 @@ mod tests {
         })
         .expect("observe_transition_lifecycle must succeed");
 
-        base_doc.borrow_mut().push_animation_event(
+        queue_test_dom_event(
+            &mut base_doc.borrow_mut(),
             target_node_id,
             DomEventData::AnimationEnd(BlitzAnimationEvent {
                 animation_name: "pump-anim-3".to_string(),
                 elapsed_time: 0.3,
-                pseudo_element: blitz_traits::SmolStr::default(),
+                pseudo_element: String::new(),
             }),
         );
 
@@ -1082,12 +1128,14 @@ mod tests {
             // Interrupt mid-open: cancels accordion-down and starts replacement accordion-up
             native_doc.resolve(0.08);
             assert!(
-                base_doc.borrow().pending_animation_events.iter().any(|e| {
-                    matches!(
-                        &e.event,
-                        DomEventData::AnimationCancel(anim) if anim.animation_name == "accordion-down"
-                    )
-                }),
+                peek_test_pending_events(&mut base_doc.borrow_mut())
+                    .iter()
+                    .any(|e| {
+                        matches!(
+                            &e.data,
+                            DomEventData::AnimationCancel(anim) if anim.animation_name == "accordion-down"
+                        )
+                    }),
                 "Stylo must queue AnimationCancel(accordion-down) on mid-open interrupt"
             );
             assert!(
@@ -1196,12 +1244,14 @@ mod tests {
             panel.set_attribute("data-state", "closed");
             native_doc.resolve(0.08);
             assert!(
-                base_doc.borrow().pending_animation_events.iter().any(|e| {
-                    matches!(
-                        &e.event,
-                        DomEventData::TransitionCancel(trans) if trans.property_name == "height"
-                    )
-                }),
+                peek_test_pending_events(&mut base_doc.borrow_mut())
+                    .iter()
+                    .any(|e| {
+                        matches!(
+                            &e.data,
+                            DomEventData::TransitionCancel(trans) if trans.property_name == "height"
+                        )
+                    }),
                 "Mid-flight reversal must queue TransitionCancel(height)"
             );
             assert!(
@@ -1260,15 +1310,15 @@ mod tests {
         let native_doc = Document::from_base(base_doc.clone());
         Document::with_current(native_doc.clone(), || {
             // Queue stale AnimationEnd BEFORE registering observer (simulating Pass-B pre-registration event)
-            base_doc.borrow_mut().push_animation_event(
+            queue_test_dom_event(
+                &mut base_doc.borrow_mut(),
                 target_node_id,
                 DomEventData::AnimationEnd(BlitzAnimationEvent {
                     animation_name: "stale-enter".to_string(),
                     elapsed_time: 0.2,
-                    pseudo_element: blitz_traits::SmolStr::default(),
+                    pseudo_element: String::new(),
                 }),
             );
-            assert_eq!(base_doc.borrow().animation_event_seq(), 1);
 
             let events_log = Rc::new(RefCell::new(Vec::new()));
             let log_clone = events_log.clone();
@@ -1285,20 +1335,20 @@ mod tests {
                 "Stale AnimationEnd queued before registration must be ignored"
             );
 
-            // Draining via flush_animation_events preserves monotonic sequence watermark
-            base_doc.borrow_mut().flush_animation_events(|_| {});
-            assert!(base_doc.borrow().pending_animation_events.is_empty());
-            assert_eq!(base_doc.borrow().animation_event_seq(), 1);
+            // Draining via EventDriver preserves monotonic sequence watermark
+            flush_test_pending_events(&base_doc);
+            assert!(!base_doc.borrow().has_pending_events());
             native_doc.pump_hosted_observers();
             assert!(events_log.borrow().is_empty());
 
             // Post-registration event delivers cleanly
-            base_doc.borrow_mut().push_animation_event(
+            queue_test_dom_event(
+                &mut base_doc.borrow_mut(),
                 target_node_id,
                 DomEventData::AnimationEnd(BlitzAnimationEvent {
                     animation_name: "live-exit".to_string(),
                     elapsed_time: 0.2,
-                    pseudo_element: blitz_traits::SmolStr::default(),
+                    pseudo_element: String::new(),
                 }),
             );
             native_doc.pump_hosted_observers();
@@ -1310,18 +1360,19 @@ mod tests {
             );
 
             // Prove same-length post-flush batch is never skipped (length wrap-around eliminated)
-            base_doc.borrow_mut().push_animation_event(
+            queue_test_dom_event(
+                &mut base_doc.borrow_mut(),
                 target_node_id,
                 DomEventData::AnimationStart(BlitzAnimationEvent {
                     animation_name: "batch-1".to_string(),
                     elapsed_time: 0.0,
-                    pseudo_element: blitz_traits::SmolStr::default(),
+                    pseudo_element: String::new(),
                 }),
             );
             native_doc.pump_hosted_observers();
-            assert_eq!(base_doc.borrow().pending_animation_events.len(), 2);
-            base_doc.borrow_mut().flush_animation_events(|_| {});
-            assert!(base_doc.borrow().pending_animation_events.is_empty());
+            assert_eq!(peek_test_pending_events(&mut base_doc.borrow_mut()).len(), 2);
+            flush_test_pending_events(&base_doc);
+            assert!(!base_doc.borrow().has_pending_events());
 
             let batch2_log = Rc::new(RefCell::new(Vec::new()));
             let b2 = batch2_log.clone();
@@ -1331,23 +1382,25 @@ mod tests {
             .expect("observe_transition_lifecycle must succeed");
 
             // Push 2 new events after drain (identical queue length 2 as before drain)
-            base_doc.borrow_mut().push_animation_event(
+            queue_test_dom_event(
+                &mut base_doc.borrow_mut(),
                 target_node_id,
                 DomEventData::AnimationStart(BlitzAnimationEvent {
                     animation_name: "batch-2".to_string(),
                     elapsed_time: 0.0,
-                    pseudo_element: blitz_traits::SmolStr::default(),
+                    pseudo_element: String::new(),
                 }),
             );
-            base_doc.borrow_mut().push_animation_event(
+            queue_test_dom_event(
+                &mut base_doc.borrow_mut(),
                 target_node_id,
                 DomEventData::AnimationEnd(BlitzAnimationEvent {
                     animation_name: "batch-2".to_string(),
                     elapsed_time: 0.2,
-                    pseudo_element: blitz_traits::SmolStr::default(),
+                    pseudo_element: String::new(),
                 }),
             );
-            assert_eq!(base_doc.borrow().pending_animation_events.len(), 2);
+            assert_eq!(peek_test_pending_events(&mut base_doc.borrow_mut()).len(), 2);
 
             native_doc.pump_hosted_observers();
             assert_eq!(
@@ -1428,12 +1481,14 @@ mod tests {
             // At t=0.16s, opacity (150ms) has ended while height (200ms) is still running
             native_doc.resolve(0.16);
             assert!(
-                base_doc.borrow().pending_animation_events.iter().any(|e| {
-                    matches!(
-                        &e.event,
-                        DomEventData::TransitionEnd(trans) if trans.property_name == "opacity"
-                    )
-                }),
+                peek_test_pending_events(&mut base_doc.borrow_mut())
+                    .iter()
+                    .any(|e| {
+                        matches!(
+                            &e.data,
+                            DomEventData::TransitionEnd(trans) if trans.property_name == "opacity"
+                        )
+                    }),
                 "opacity TransitionEnd must have been queued at t=0.16s"
             );
             assert!(
@@ -1493,36 +1548,40 @@ mod tests {
 
             {
                 let mut base = base_doc.borrow_mut();
-                base.push_animation_event(
+                queue_test_dom_event(
+                    &mut base,
                     target_node_id,
                     DomEventData::AnimationEnd(BlitzAnimationEvent {
                         animation_name: "pseudo-fade".to_string(),
                         elapsed_time: 0.1,
-                        pseudo_element: blitz_traits::SmolStr::new("::before"),
+                        pseudo_element: "::before".to_string(),
                     }),
                 );
-                base.push_animation_event(
+                queue_test_dom_event(
+                    &mut base,
                     target_node_id,
                     DomEventData::AnimationCancel(BlitzAnimationEvent {
                         animation_name: "pseudo-fade".to_string(),
                         elapsed_time: 0.1,
-                        pseudo_element: blitz_traits::SmolStr::new("::after"),
+                        pseudo_element: "::after".to_string(),
                     }),
                 );
-                base.push_animation_event(
+                queue_test_dom_event(
+                    &mut base,
                     target_node_id,
                     DomEventData::TransitionEnd(BlitzTransitionEvent {
                         property_name: "opacity".to_string(),
                         elapsed_time: 0.1,
-                        pseudo_element: blitz_traits::SmolStr::new("::before"),
+                        pseudo_element: "::before".to_string(),
                     }),
                 );
-                base.push_animation_event(
+                queue_test_dom_event(
+                    &mut base,
                     target_node_id,
                     DomEventData::TransitionCancel(BlitzTransitionEvent {
                         property_name: "height".to_string(),
                         elapsed_time: 0.1,
-                        pseudo_element: blitz_traits::SmolStr::new("::after"),
+                        pseudo_element: "::after".to_string(),
                     }),
                 );
             }
@@ -1533,12 +1592,13 @@ mod tests {
                 "Pseudo-element animation/transition end and cancel events must be ignored"
             );
 
-            base_doc.borrow_mut().push_animation_event(
+            queue_test_dom_event(
+                &mut base_doc.borrow_mut(),
                 target_node_id,
                 DomEventData::AnimationEnd(BlitzAnimationEvent {
                     animation_name: "host-fade".to_string(),
                     elapsed_time: 0.2,
-                    pseudo_element: blitz_traits::SmolStr::default(),
+                    pseudo_element: String::new(),
                 }),
             );
             native_doc.pump_hosted_observers();

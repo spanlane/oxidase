@@ -1010,10 +1010,10 @@ fn test_live_blitz_transition_completion_dispatch() {
         );
         drop(events);
 
-        // Verify pending_animation_events is NOT empty (events preserved for flush_animation_events)
+        // Verify pending_events is NOT empty (events preserved for EventDriver / DioxusDocument poll)
         assert!(
-            !ctx.base.borrow().pending_animation_events.is_empty(),
-            "Pending animation/transition events must be preserved for flush_animation_events"
+            ctx.base.borrow().has_pending_events(),
+            "Pending animation/transition events must be preserved for EventDriver flush"
         );
     });
 }
@@ -1649,10 +1649,10 @@ fn test_hosted_window_step_hosted_frame_pump_external_animation_completion() {
     );
     drop(events);
 
-    // 9. Verify pending_animation_events was NOT drained
+    // 9. Verify pending_events was NOT drained
     assert!(
-        !ctx.base.borrow().pending_animation_events.is_empty(),
-        "pending_animation_events must not be drained"
+        ctx.base.borrow().has_pending_events(),
+        "pending_events must not be drained"
     );
 
     // After animation finished and no frame subscribers, step_hosted_frame idles (no additional redraw requested)
@@ -1889,20 +1889,34 @@ fn test_dioxus_document_watch_presence_and_flush_animation_events_coexistence() 
             "watch_presence must receive TransitionEnd for cycle 501"
         );
 
-        // 10. Assert doc.inner.borrow().pending_animation_events was NOT drained by Oxidase (events preserved for Dioxus)
+        fn peek_pending_events(
+            base: &mut blitz_dom::BaseDocument,
+        ) -> Vec<blitz_traits::events::DomEvent> {
+            let mut drained = Vec::new();
+            while let Some(ev) = base.pop_pending_event() {
+                drained.push(ev);
+            }
+            let snapshot = drained.clone();
+            for ev in drained {
+                base.queue_event(ev);
+            }
+            snapshot
+        }
+
+        // 10. Assert doc.inner pending_events was NOT drained by Oxidase (events preserved for Dioxus)
         assert!(
-            !doc.inner.borrow().pending_animation_events.is_empty(),
-            "doc.inner pending_animation_events was NOT drained by Oxidase"
+            doc.inner.borrow().has_pending_events(),
+            "doc.inner pending_events was NOT drained by Oxidase"
         );
         assert!(
-            doc.inner.borrow().pending_animation_events.iter().any(|e| {
-                matches!(&e.event, blitz_traits::events::DomEventData::TransitionEnd(t) if t.property_name == "opacity")
+            peek_pending_events(&mut doc.inner.borrow_mut()).iter().any(|e| {
+                matches!(&e.data, blitz_traits::events::DomEventData::TransitionEnd(t) if t.property_name == "opacity")
             }),
-            "TransitionEnd event must be preserved in pending_animation_events for Dioxus"
+            "TransitionEnd event must be preserved in pending_events for Dioxus"
         );
 
-        // 11. Call doc.flush_animation_events()
-        doc.flush_animation_events();
+        // 11. Flush unified pending DOM events via Document::poll
+        blitz_dom::Document::poll(&mut doc, None);
 
         // 12. Assert the Dioxus component's ontransitionend handler received the event (e.g. property_name: "opacity")
         assert_eq!(
@@ -1911,14 +1925,14 @@ fn test_dioxus_document_watch_presence_and_flush_animation_events_coexistence() 
             "Dioxus component ontransitionend handler must receive the event"
         );
 
-        // 13. Assert doc.inner.borrow().pending_animation_events is now drained and empty
+        // 13. Assert doc.inner pending_events is now drained and empty
         assert!(
-            doc.inner.borrow().pending_animation_events.is_empty(),
-            "doc.inner pending_animation_events must be drained and empty after Dioxus flush"
+            !doc.inner.borrow().has_pending_events(),
+            "doc.inner pending_events must be drained and empty after Dioxus poll"
         );
 
         // 14. Run a second transition cycle (e.g. el.set_attribute("data-state", "open"), tick at 0.2, advance to 0.4),
-        // proving Oxidase resets its last_synced_len cursor gracefully and dispatches subsequent events to watch_presence without desynchronization or starvation.
+        // proving Oxidase tracks post-drain queue state cleanly and dispatches subsequent events to watch_presence without desynchronization or starvation.
         let presence_events_cycle2 = Rc::new(RefCell::new(Vec::new()));
         let p2 = presence_events_cycle2.clone();
         let _guard2 = watch_presence("coexist-modal", 502, move |ev| {
@@ -1949,20 +1963,20 @@ fn test_dioxus_document_watch_presence_and_flush_animation_events_coexistence() 
             "watch_presence must receive TransitionEnd for cycle 502"
         );
 
-        // Assert pending_animation_events has the new event preserved for Dioxus
+        // Assert pending_events has the new event preserved for Dioxus
         assert!(
-            !doc.inner.borrow().pending_animation_events.is_empty(),
-            "doc.inner pending_animation_events preserved for Dioxus in cycle 2"
+            doc.inner.borrow().has_pending_events(),
+            "doc.inner pending_events preserved for Dioxus in cycle 2"
         );
         assert!(
-            doc.inner.borrow().pending_animation_events.iter().any(|e| {
-                matches!(&e.event, blitz_traits::events::DomEventData::TransitionEnd(t) if t.property_name == "opacity")
+            peek_pending_events(&mut doc.inner.borrow_mut()).iter().any(|e| {
+                matches!(&e.data, blitz_traits::events::DomEventData::TransitionEnd(t) if t.property_name == "opacity")
             }),
-            "Cycle 2 TransitionEnd must be preserved in pending_animation_events for Dioxus"
+            "Cycle 2 TransitionEnd must be preserved in pending_events for Dioxus"
         );
 
-        // Call doc.flush_animation_events()
-        doc.flush_animation_events();
+        // Flush unified pending DOM events via Document::poll
+        blitz_dom::Document::poll(&mut doc, None);
 
         // Assert Dioxus component received the second event
         assert_eq!(
@@ -1971,10 +1985,10 @@ fn test_dioxus_document_watch_presence_and_flush_animation_events_coexistence() 
             "Dioxus component ontransitionend handler must receive both cycle 1 and cycle 2 events"
         );
 
-        // Assert pending_animation_events is drained and empty again
+        // Assert pending_events is drained and empty again
         assert!(
-            doc.inner.borrow().pending_animation_events.is_empty(),
-            "doc.inner pending_animation_events must be drained and empty after cycle 2 Dioxus flush"
+            !doc.inner.borrow().has_pending_events(),
+            "doc.inner pending_events must be drained and empty after cycle 2 Dioxus poll"
         );
     });
 }

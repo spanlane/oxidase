@@ -239,6 +239,7 @@ pub fn step_hosted_frame() -> Duration {
     if let Some(doc) = crate::dom::Document::current()
         && doc.is_authoritative()
     {
+        doc.advance_observer_frame();
         doc.pump_hosted_observers();
     }
 
@@ -268,10 +269,10 @@ pub fn step_hosted_frame() -> Duration {
     // If frames are still pending, schedule next redraw on the host
     FRAME_STATE.with(|cell| {
         let state = cell.borrow();
-        let is_animating = crate::dom::Document::current()
-            .map(|d| d.is_authoritative() && d.is_animating())
+        let needs_doc_redraw = crate::dom::Document::current()
+            .map(|d| d.is_authoritative() && (d.is_animating() || d.has_pending_transition_work()))
             .unwrap_or(false);
-        if state.has_pending_frames() || is_animating {
+        if state.has_pending_frames() || needs_doc_redraw {
             state.notify_host_redraw();
         } else {
             // Idle state reached

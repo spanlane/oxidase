@@ -148,6 +148,33 @@ impl Document {
         let weak_base = Rc::downgrade(&base);
         base.borrow_mut()
             .set_capture_hook(Some(Rc::new(move |base_doc, event, chain| {
+                if let Some(lifecycle_ev) = extract_transition_lifecycle_event(&event.data) {
+                    let doc_id = base_doc.id();
+                    let element_id = resolve_node_element_id(base_doc, event.target);
+                    let mut needs_redraw = false;
+                    CURRENT_OBSERVERS.with(|cell| {
+                        if let Ok(mut reg) = cell.try_borrow_mut() {
+                            let state = reg.transition_queue_states.entry(doc_id).or_default();
+                            if state.peeked_fingerprints.front().is_some_and(|(nid, ev)| {
+                                *nid == event.target && *ev == lifecycle_ev
+                            }) {
+                                state.peeked_fingerprints.pop_front();
+                            } else {
+                                state.next_event_seq = state.next_event_seq.saturating_add(1);
+                                let seq = state.next_event_seq;
+                                if let Some(id) = element_id {
+                                    state.unpumped_events.push((seq, id, lifecycle_ev));
+                                    needs_redraw = true;
+                                }
+                            }
+                        }
+                    });
+                    if needs_redraw {
+                        crate::frame::native::request_host_redraw();
+                    }
+                    return;
+                }
+
                 if matches!(&event.data, DomEventData::Load | DomEventData::Error) {
                     if let Some(base_rc) = weak_base.upgrade() {
                         let doc = Document::from_base_raw(base_rc);
@@ -836,7 +863,7 @@ impl Document {
         let Some(node_id) = lookup_node_id(&base, element_id) else {
             return false;
         };
-        base.node_has_active_animations(node_id) || base.node_has_active_transitions(node_id)
+        base.has_active_animations(node_id)
     }
 
     /// Looks up `element_id` in this document and returns its CSSOM computed `z-index`
@@ -1026,7 +1053,6 @@ impl Document {
     /// Restyles the tree, relayouts it, and triggers observer notifications on changed elements.
     pub fn resolve(&self, current_time_for_animations: f64) {
         if let Some(base) = self.get_base() {
-            let prev_seq = base.borrow().animation_event_seq();
             {
                 let mut base_mut = base.borrow_mut();
                 let requested = base_mut.time_origin()
@@ -1034,114 +1060,99 @@ impl Document {
                 let frame_time = requested.max(base_mut.frame_time());
                 base_mut.resolve_frame(frame_time);
             }
-            let cur_seq = base.borrow().animation_event_seq();
-            self.last_synced_seq.set(cur_seq);
-            self.sync_animation_observers(prev_seq);
+            self.advance_observer_frame();
+            self.sync_animation_observers(0);
             self.finish_resolved_transition_observers();
             self.notify_layout_observers();
         }
     }
 
-    /// Synchronizes native animation and transition completion and cancellation events from Blitz's pending queue
-    /// with sequence numbers strictly greater than `since_seq` into registered transition observers without
-    /// destroying or draining the queue.
+    pub(crate) fn advance_observer_frame(&self) {
+        let Some(base) = self.get_base() else {
+            return;
+        };
+        let Ok(base_ref) = base.try_borrow() else {
+            return;
+        };
+        let doc_id = base_ref.id();
+        drop(base_ref);
+        CURRENT_OBSERVERS.with(|cell| {
+            if let Ok(mut reg) = cell.try_borrow_mut() {
+                let state = reg.transition_queue_states.entry(doc_id).or_default();
+                state.frame_epoch = state.frame_epoch.saturating_add(1);
+            }
+        });
+    }
+
+    pub(crate) fn has_pending_transition_work(&self) -> bool {
+        let Some(base) = self.get_base() else {
+            return false;
+        };
+        let Ok(base_ref) = base.try_borrow() else {
+            return false;
+        };
+        let doc_id = base_ref.id();
+        drop(base_ref);
+        CURRENT_OBSERVERS.with(|cell| {
+            let Ok(reg) = cell.try_borrow() else {
+                return false;
+            };
+            let Some(state) = reg.transition_queue_states.get(&doc_id) else {
+                return false;
+            };
+            if !state.unpumped_events.is_empty() {
+                return true;
+            }
+            reg.transition_observers
+                .values()
+                .any(|obs| obs.registered_frame >= state.frame_epoch)
+        })
+    }
+
+    /// Synchronizes native animation and transition completion and cancellation events from Blitz's
+    /// unified pending event queue with sequence numbers strictly greater than `since_seq` into
+    /// registered transition observers without destroying or draining the queue.
     pub fn sync_animation_observers(&self, since_seq: u64) {
         let Some(base) = self.get_base() else {
             return;
         };
-        let b = base.borrow();
-        if b.pending_animation_events.is_empty() {
+        let Some((doc_id, _)) = ingest_pending_lifecycle_events(&base) else {
             return;
-        }
+        };
 
-        enum EventKind {
-            AnimationEnd(String),
-            AnimationCancel(String),
-            TransitionEnd(String),
-            TransitionCancel(String),
-        }
+        let dispatches = CURRENT_OBSERVERS.with(|cell| {
+            let Ok(mut reg) = cell.try_borrow_mut() else {
+                return Vec::new();
+            };
+            let Some(state) = reg.transition_queue_states.get_mut(&doc_id) else {
+                return Vec::new();
+            };
+            self.last_synced_seq.set(state.next_event_seq);
+            std::mem::take(&mut state.unpumped_events)
+        });
 
-        let mut dispatches = Vec::new();
-        for queued in &b.pending_animation_events {
-            if queued.seq <= since_seq {
+        for (event_seq, element_id, event) in dispatches {
+            if event_seq <= since_seq {
                 continue;
             }
-            let event_match = match &queued.event {
-                DomEventData::AnimationEnd(anim) if anim.pseudo_element.is_empty() => {
-                    Some(EventKind::AnimationEnd(anim.animation_name.clone()))
-                }
-                DomEventData::AnimationCancel(anim) if anim.pseudo_element.is_empty() => {
-                    Some(EventKind::AnimationCancel(anim.animation_name.clone()))
-                }
-                DomEventData::TransitionEnd(trans) if trans.pseudo_element.is_empty() => {
-                    Some(EventKind::TransitionEnd(trans.property_name.clone()))
-                }
-                DomEventData::TransitionCancel(trans) if trans.pseudo_element.is_empty() => {
-                    Some(EventKind::TransitionCancel(trans.property_name.clone()))
-                }
-                _ => None,
-            };
-
-            if let Some(kind) = event_match {
-                let element_id = b.get_node(queued.node_id).and_then(|node| {
-                    node.element_data()
-                        .and_then(|el| el.id.as_deref().map(|s| s.to_string()))
-                        .or_else(|| {
-                            node.attr(blitz_dom::local_name!("id"))
-                                .map(|s| s.to_string())
-                        })
-                });
-                if let Some(id) = element_id {
-                    dispatches.push((queued.seq, id, kind));
-                }
-            }
-        }
-        drop(b);
-
-        for (event_seq, element_id, kind) in dispatches {
-            let event = match kind {
-                EventKind::AnimationEnd(animation_name) => {
-                    crate::dom::observer::TransitionLifecycleEvent::AnimationEnd { animation_name }
-                }
-                EventKind::AnimationCancel(animation_name) => {
-                    crate::dom::observer::TransitionLifecycleEvent::AnimationCancel {
-                        animation_name,
-                    }
-                }
-                EventKind::TransitionEnd(property_name) => {
-                    crate::dom::observer::TransitionLifecycleEvent::TransitionEnd { property_name }
-                }
-                EventKind::TransitionCancel(property_name) => {
-                    crate::dom::observer::TransitionLifecycleEvent::TransitionCancel {
-                        property_name,
-                    }
-                }
-            };
             self.dispatch_transition_lifecycle_event(&element_id, Some(event_seq), event);
         }
     }
 
     /// Synchronizes all native animation completion and cancellation events from Blitz's pending queue.
     pub fn sync_animation_observers_all(&self) {
-        if let Some(base) = self.get_base() {
-            self.last_synced_seq
-                .set(base.borrow().animation_event_seq());
-        }
         self.sync_animation_observers(0);
         self.finish_resolved_transition_observers();
     }
 
     /// Synchronizes animation and transition events queued by external `BaseDocument::resolve` calls
-    /// idempotently without re-processing earlier events or draining `pending_animation_events`.
+    /// idempotently without re-processing earlier events or draining Blitz's `pending_events`.
     pub fn pump_hosted_observers(&self) {
-        let Some(base) = self.get_base() else { return };
-        self.sync_image_observers();
-        let cur_seq = base.borrow().animation_event_seq();
-        let prev_seq = self.last_synced_seq.get();
-        if cur_seq > prev_seq {
-            self.last_synced_seq.set(cur_seq);
-            self.sync_animation_observers(prev_seq);
+        if self.get_base().is_none() {
+            return;
         }
+        self.sync_image_observers();
+        self.sync_animation_observers(0);
         self.finish_resolved_transition_observers();
         self.flush_deferred_scroll_observers();
         self.notify_layout_observers();
@@ -1267,28 +1278,33 @@ impl Document {
             let Ok(base) = base.try_borrow() else {
                 return;
             };
-            let current_gen = base.resolve_generation();
-            let entries = CURRENT_OBSERVERS.with(|cell| {
+            let doc_id = base.id();
+            let (current_frame, entries) = CURRENT_OBSERVERS.with(|cell| {
                 let Ok(reg) = cell.try_borrow() else {
-                    return Vec::new();
+                    return (0, Vec::new());
                 };
-                reg.transition_observers
+                let frame = reg
+                    .transition_queue_states
+                    .get(&doc_id)
+                    .map_or(0, |s| s.frame_epoch);
+                let entries = reg
+                    .transition_observers
                     .iter()
                     .map(|(&sub_id, entry)| {
-                        (sub_id, entry.target_id.clone(), entry.registered_generation)
+                        (sub_id, entry.target_id.clone(), entry.registered_frame)
                     })
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (frame, entries)
             });
             let mut events = Vec::new();
-            for (sub_id, target_id, registered_generation) in entries {
+            for (sub_id, target_id, registered_frame) in entries {
                 let event = match base.get_element_by_id(&target_id) {
                     None => Some(crate::dom::observer::TransitionLifecycleEvent::Missing),
-                    Some(node_id) => match base.node_or_ancestor_has_display_none(node_id) {
+                    Some(node_id) => match node_or_ancestor_has_display_none(&base, node_id) {
                         Some(true) => Some(crate::dom::observer::TransitionLifecycleEvent::Hidden),
                         Some(false)
-                            if current_gen > registered_generation
-                                && !base.node_has_active_animations(node_id)
-                                && !base.node_has_active_transitions(node_id) =>
+                            if current_frame > registered_frame
+                                && !base.has_active_animations(node_id) =>
                         {
                             Some(crate::dom::observer::TransitionLifecycleEvent::NoAnimation)
                         }
@@ -2044,9 +2060,137 @@ struct ResizeObserverEntry {
 
 struct TransitionObserverEntry {
     target_id: String,
-    registered_generation: u64,
+    registered_frame: u64,
     registered_event_seq: u64,
     callback: Box<dyn FnMut(crate::dom::observer::TransitionLifecycleEvent)>,
+}
+
+#[derive(Default)]
+struct TransitionQueueState {
+    next_event_seq: u64,
+    peeked_fingerprints: std::collections::VecDeque<(
+        blitz_dom::NodeId,
+        crate::dom::observer::TransitionLifecycleEvent,
+    )>,
+    unpumped_events: Vec<(u64, String, crate::dom::observer::TransitionLifecycleEvent)>,
+    frame_epoch: u64,
+}
+
+fn extract_transition_lifecycle_event(
+    data: &DomEventData,
+) -> Option<crate::dom::observer::TransitionLifecycleEvent> {
+    match data {
+        DomEventData::AnimationEnd(anim) if anim.pseudo_element.is_empty() => {
+            Some(crate::dom::observer::TransitionLifecycleEvent::AnimationEnd {
+                animation_name: anim.animation_name.clone(),
+            })
+        }
+        DomEventData::AnimationCancel(anim) if anim.pseudo_element.is_empty() => {
+            Some(crate::dom::observer::TransitionLifecycleEvent::AnimationCancel {
+                animation_name: anim.animation_name.clone(),
+            })
+        }
+        DomEventData::TransitionEnd(trans) if trans.pseudo_element.is_empty() => {
+            Some(crate::dom::observer::TransitionLifecycleEvent::TransitionEnd {
+                property_name: trans.property_name.clone(),
+            })
+        }
+        DomEventData::TransitionCancel(trans) if trans.pseudo_element.is_empty() => {
+            Some(crate::dom::observer::TransitionLifecycleEvent::TransitionCancel {
+                property_name: trans.property_name.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn resolve_node_element_id(base: &BaseDocument, node_id: blitz_dom::NodeId) -> Option<String> {
+    base.get_node(node_id).and_then(|node| {
+        node.element_data()
+            .and_then(|el| el.id.as_deref().map(ToString::to_string))
+            .or_else(|| node.attr(blitz_dom::local_name!("id")).map(ToString::to_string))
+    })
+}
+
+fn node_or_ancestor_has_display_none(
+    base: &BaseDocument,
+    node_id: blitz_dom::NodeId,
+) -> Option<bool> {
+    let node = base.get_node(node_id)?;
+    if !node.flags.is_in_document() {
+        return Some(true);
+    }
+    let mut cur = Some(node_id);
+    while let Some(nid) = cur {
+        let Some(n) = base.get_node(nid) else {
+            break;
+        };
+        if let Some(styles) = n.primary_styles()
+            && styles.get_box().display.is_none()
+        {
+            return Some(true);
+        }
+        cur = n.parent;
+    }
+    if node.primary_styles().is_none() {
+        return None;
+    }
+    Some(false)
+}
+
+fn ingest_pending_lifecycle_events(base: &Rc<RefCell<BaseDocument>>) -> Option<(usize, u64)> {
+    let (doc_id, current_events) = {
+        let Ok(mut base_mut) = base.try_borrow_mut() else {
+            return None;
+        };
+        let doc_id = base_mut.id();
+        let mut drained = Vec::new();
+        let mut current = Vec::new();
+        for _ in 0..1024 {
+            let Some(ev) = base_mut.pop_pending_event() else {
+                break;
+            };
+            if let Some(kind) = extract_transition_lifecycle_event(&ev.data) {
+                let element_id = resolve_node_element_id(&base_mut, ev.target);
+                current.push((ev.target, element_id, kind));
+            }
+            drained.push(ev);
+        }
+        for ev in drained {
+            base_mut.queue_event(ev);
+        }
+        (doc_id, current)
+    };
+
+    let next_seq = CURRENT_OBSERVERS.with(|cell| {
+        let Ok(mut reg) = cell.try_borrow_mut() else {
+            return 0;
+        };
+        let state = reg.transition_queue_states.entry(doc_id).or_default();
+        let prefix_matches = current_events.len() >= state.peeked_fingerprints.len()
+            && state
+                .peeked_fingerprints
+                .iter()
+                .enumerate()
+                .all(|(idx, (nid, ev))| {
+                    current_events[idx].0 == *nid && current_events[idx].2 == *ev
+                });
+        if !prefix_matches {
+            state.peeked_fingerprints.clear();
+        }
+        let start = state.peeked_fingerprints.len();
+        for (nid, element_id, kind) in current_events.into_iter().skip(start) {
+            state.next_event_seq = state.next_event_seq.saturating_add(1);
+            let seq = state.next_event_seq;
+            state.peeked_fingerprints.push_back((nid, kind.clone()));
+            if let Some(id) = element_id {
+                state.unpumped_events.push((seq, id, kind));
+            }
+        }
+        state.next_event_seq
+    });
+
+    Some((doc_id, next_seq))
 }
 
 struct FormResetObserverEntry {
@@ -2075,6 +2219,7 @@ struct NativeObserverRegistry {
     pointer_up_observers: std::collections::HashMap<u64, Rc<RefCell<Box<dyn FnMut()>>>>,
     window_blur_observers: std::collections::HashMap<u64, Rc<RefCell<Box<dyn FnMut()>>>>,
     transition_observers: std::collections::HashMap<u64, TransitionObserverEntry>,
+    transition_queue_states: std::collections::HashMap<usize, TransitionQueueState>,
     form_reset_observers: std::collections::HashMap<u64, FormResetObserverEntry>,
     scroll_observers: std::collections::HashMap<u64, Rc<RefCell<Box<dyn FnMut()>>>>,
     viewport_scroll_observers: std::collections::HashMap<u64, Rc<RefCell<Box<dyn FnMut()>>>>,
@@ -2235,12 +2380,17 @@ pub(crate) fn observe_transition_lifecycle(
     callback: Box<dyn FnMut(crate::dom::observer::TransitionLifecycleEvent) + 'static>,
 ) -> crate::error::Result<crate::watcher_guard::WatcherGuard> {
     let sub_id = crate::internal::next_subscription_id();
-    let (registered_generation, registered_event_seq) = Document::current()
+    let (registered_frame, registered_event_seq) = Document::current()
         .and_then(|doc| doc.get_base())
         .and_then(|b| {
-            b.try_borrow()
-                .ok()
-                .map(|r| (r.resolve_generation(), r.animation_event_seq()))
+            let (doc_id, seq) = ingest_pending_lifecycle_events(&b)?;
+            let frame = CURRENT_OBSERVERS.with(|cell| {
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|reg| reg.transition_queue_states.get(&doc_id).map(|s| s.frame_epoch))
+                    .unwrap_or(0)
+            });
+            Some((frame, seq))
         })
         .unwrap_or((0, 0));
     CURRENT_OBSERVERS.with(|cell| {
@@ -2248,7 +2398,7 @@ pub(crate) fn observe_transition_lifecycle(
             sub_id,
             TransitionObserverEntry {
                 target_id: element_id.to_string(),
-                registered_generation,
+                registered_frame,
                 registered_event_seq,
                 callback,
             },
