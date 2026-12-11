@@ -264,7 +264,7 @@ pub fn step_hosted_frame() -> Duration {
         dt
     });
 
-    tick(dt);
+    tick_inner(dt, false);
 
     // If frames are still pending, schedule next redraw on the host
     FRAME_STATE.with(|cell| {
@@ -292,9 +292,16 @@ pub fn step_hosted_frame() -> Duration {
 /// In manual/headless mode, this provides pure deterministic progression for tests, CI,
 /// and simulation environments.
 pub fn tick(dt: Duration) {
+    tick_inner(dt, true);
+}
+
+fn tick_inner(dt: Duration, advance_observer_frame: bool) {
     if let Some(doc) = crate::dom::Document::current()
         && doc.is_authoritative()
     {
+        if advance_observer_frame {
+            doc.advance_observer_frame();
+        }
         doc.pump_hosted_observers();
     }
 
