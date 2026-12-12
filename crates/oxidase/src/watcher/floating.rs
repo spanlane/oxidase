@@ -3,7 +3,8 @@
 //! Monitors reference resizing and ancestor scrolling with substrate-level frame coalescing (at most 1 notification per 16ms render frame).
 
 use crate::dom::observer::{
-    observe_element_resize, observe_element_scroll, observe_viewport_scroll, ResizeEntry,
+    observe_element_resize, observe_element_scroll, observe_viewport_scroll, observe_window_resize,
+    ResizeEntry,
 };
 use crate::error::Result;
 use crate::watcher_guard::WatcherGuard;
@@ -345,8 +346,14 @@ pub fn watch_floating_auto_update_with_options(
         }
     }
 
-    // 3. Ancestor resize observation (if requested)
-    if options.ancestor_resize && !deduplicated_ancestor_ids.is_empty() {
+    // 3. Window and ancestor resize observation (if requested)
+    if options.ancestor_resize {
+        let emit = emit_throttled.clone();
+        let win_resize_guard = observe_window_resize(move || {
+            emit(FloatingAutoUpdateEvent::Update);
+        })?;
+        inner_guards.push(win_resize_guard);
+
         for anc_id in &deduplicated_ancestor_ids {
             let emit = emit_throttled.clone();
             if let Ok(guard) = observe_element_resize(anc_id, move |_entry: ResizeEntry| {

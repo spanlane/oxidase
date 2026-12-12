@@ -632,9 +632,7 @@ impl Document {
         let Ok(mut base) = base_rc.try_borrow_mut() else {
             return contended_fallback;
         };
-        if base.get_node(node_id).is_none() {
-            return None;
-        }
+        base.get_node(node_id)?;
 
         let prev_style_attr = base.get_node(node_id).and_then(|n| {
             n.element_data().and_then(|el| {
@@ -758,9 +756,7 @@ impl Document {
         let Ok(mut base) = base_rc.try_borrow_mut() else {
             return contended_fallback;
         };
-        if base.get_node(node_id).is_none() {
-            return None;
-        }
+        base.get_node(node_id)?;
 
         let prev_style_attr = base.get_node(node_id).and_then(|n| {
             n.element_data().and_then(|el| {
@@ -870,6 +866,14 @@ impl Document {
     /// string (`"auto"` or integer string), or `None` if not found / unavailable.
     pub fn computed_z_index_by_id(&self, element_id: &str) -> Option<String> {
         self.element_by_id(element_id)?.computed_z_index()
+    }
+
+    /// Looks up `element_id` in this document and returns its computed CSS `overflow-x`/`overflow-y` modes.
+    pub fn computed_overflow_by_id(
+        &self,
+        element_id: &str,
+    ) -> Option<crate::dom::element::ComputedOverflow> {
+        self.element_by_id(element_id)?.computed_overflow()
     }
 
     /// Queries the first element in the document matching the given CSS selector.
@@ -1596,6 +1600,16 @@ impl Document {
         }
     }
 
+    /// Host API parity hook for touchmove dispatch (Blitz Native processes pointer gestures in Rust
+    /// without browser passive-touch scroll locking).
+    pub fn dispatch_touch_move(
+        &self,
+        _target_id: Option<&str>,
+        _event: crate::dom::observer::TouchMoveEvent,
+    ) -> bool {
+        false
+    }
+
     /// Dispatches a window blur notification to all registered window blur observers.
     pub fn dispatch_window_blur(&self) {
         let handles = CURRENT_OBSERVERS.with(|cell| {
@@ -1603,6 +1617,42 @@ impl Document {
                 return Vec::new();
             };
             reg.window_blur_observers
+                .values()
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        for handle in handles {
+            if let Ok(mut cb) = handle.try_borrow_mut() {
+                cb();
+            }
+        }
+    }
+
+    /// Dispatches a window focus notification to all registered window focus observers.
+    pub fn dispatch_window_focus(&self) {
+        let handles = CURRENT_OBSERVERS.with(|cell| {
+            let Ok(reg) = cell.try_borrow() else {
+                return Vec::new();
+            };
+            reg.window_focus_observers
+                .values()
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        for handle in handles {
+            if let Ok(mut cb) = handle.try_borrow_mut() {
+                cb();
+            }
+        }
+    }
+
+    /// Dispatches a window resize notification to all registered window resize observers.
+    pub fn dispatch_window_resize(&self) {
+        let handles = CURRENT_OBSERVERS.with(|cell| {
+            let Ok(reg) = cell.try_borrow() else {
+                return Vec::new();
+            };
+            reg.window_resize_observers
                 .values()
                 .cloned()
                 .collect::<Vec<_>>()
@@ -2132,9 +2182,7 @@ fn node_or_ancestor_has_display_none(
         }
         cur = n.parent;
     }
-    if node.primary_styles().is_none() {
-        return None;
-    }
+    node.primary_styles()?;
     Some(false)
 }
 
@@ -2218,6 +2266,8 @@ struct NativeObserverRegistry {
     pointer_move_observers: std::collections::HashMap<u64, Rc<RefCell<Box<dyn FnMut(f64, f64)>>>>,
     pointer_up_observers: std::collections::HashMap<u64, Rc<RefCell<Box<dyn FnMut()>>>>,
     window_blur_observers: std::collections::HashMap<u64, Rc<RefCell<Box<dyn FnMut()>>>>,
+    window_focus_observers: std::collections::BTreeMap<u64, Rc<RefCell<Box<dyn FnMut()>>>>,
+    window_resize_observers: std::collections::BTreeMap<u64, Rc<RefCell<Box<dyn FnMut()>>>>,
     transition_observers: std::collections::HashMap<u64, TransitionObserverEntry>,
     transition_queue_states: std::collections::HashMap<usize, TransitionQueueState>,
     form_reset_observers: std::collections::HashMap<u64, FormResetObserverEntry>,
@@ -2498,6 +2548,15 @@ pub(crate) fn observe_pointer_up(
     ))
 }
 
+/// Intentional no-op on Blitz Native: Blitz Native processes pointer gestures in Rust without
+/// browser passive-touch scroll locking.
+pub(crate) fn observe_touch_move_non_passive(
+    _target_id: Option<&str>,
+    _callback: Box<dyn FnMut(crate::dom::observer::TouchMoveEvent) -> bool + 'static>,
+) -> crate::error::Result<crate::watcher_guard::WatcherGuard> {
+    Ok(crate::watcher_guard::WatcherGuard::noop())
+}
+
 pub(crate) fn observe_window_blur(
     callback: Box<dyn FnMut() + 'static>,
 ) -> crate::error::Result<crate::watcher_guard::WatcherGuard> {
@@ -2516,6 +2575,54 @@ pub(crate) fn observe_window_blur(
             CURRENT_OBSERVERS.with(|cell| {
                 if let Ok(mut reg) = cell.try_borrow_mut() {
                     reg.window_blur_observers.remove(&sub_id);
+                }
+            });
+        },
+    ))
+}
+
+pub(crate) fn observe_window_focus(
+    callback: Box<dyn FnMut() + 'static>,
+) -> crate::error::Result<crate::watcher_guard::WatcherGuard> {
+    let sub_id = crate::internal::next_subscription_id();
+    CURRENT_OBSERVERS.with(|cell| {
+        cell.borrow_mut()
+            .window_focus_observers
+            .insert(sub_id, Rc::new(RefCell::new(callback)));
+    });
+
+    Ok(crate::watcher_guard::WatcherGuard::with_cleanup(
+        "native_window_focus_observer",
+        sub_id,
+        None,
+        move || {
+            CURRENT_OBSERVERS.with(|cell| {
+                if let Ok(mut reg) = cell.try_borrow_mut() {
+                    reg.window_focus_observers.remove(&sub_id);
+                }
+            });
+        },
+    ))
+}
+
+pub(crate) fn observe_window_resize(
+    callback: Box<dyn FnMut() + 'static>,
+) -> crate::error::Result<crate::watcher_guard::WatcherGuard> {
+    let sub_id = crate::internal::next_subscription_id();
+    CURRENT_OBSERVERS.with(|cell| {
+        cell.borrow_mut()
+            .window_resize_observers
+            .insert(sub_id, Rc::new(RefCell::new(callback)));
+    });
+
+    Ok(crate::watcher_guard::WatcherGuard::with_cleanup(
+        "native_window_resize_observer",
+        sub_id,
+        None,
+        move || {
+            CURRENT_OBSERVERS.with(|cell| {
+                if let Ok(mut reg) = cell.try_borrow_mut() {
+                    reg.window_resize_observers.remove(&sub_id);
                 }
             });
         },

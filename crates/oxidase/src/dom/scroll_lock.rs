@@ -51,6 +51,7 @@ struct StylePropertySnapshot {
     all(not(target_arch = "wasm32"), not(feature = "native")),
     allow(dead_code)
 )]
+#[derive(Default)]
 struct ScrollLockState {
     locks: HashMap<String, ScrollLockOptions>,
     is_locked: bool,
@@ -66,24 +67,6 @@ struct ScrollLockState {
     )>,
     #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
     pending_restore_guard: Option<crate::frame::FrameLoopGuard>,
-}
-
-impl Default for ScrollLockState {
-    fn default() -> Self {
-        Self {
-            locks: HashMap::new(),
-            is_locked: false,
-            is_pointer_events_locked: false,
-            had_initial_style_attribute: false,
-            initial_properties: None,
-            modified_properties: HashSet::new(),
-            cleanup_generation: 0,
-            #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
-            locked_native_body: None,
-            #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
-            pending_restore_guard: None,
-        }
-    }
 }
 
 impl ScrollLockState {
@@ -228,10 +211,11 @@ pub fn release_scroll_lock(lock_id: &str, restore_delay: Option<u64>) {
                 }
             }) {
                 STATE.with(|s| {
-                    if let Ok(mut st) = s.try_borrow_mut() {
-                        if st.cleanup_generation == token && st.is_locked {
-                            st.pending_restore_guard = Some(guard);
-                        }
+                    if let Ok(mut st) = s.try_borrow_mut()
+                        && st.cleanup_generation == token
+                        && st.is_locked
+                    {
+                        st.pending_restore_guard = Some(guard);
                     }
                 });
                 scheduled_any = true;

@@ -114,6 +114,32 @@ impl Document {
         });
     }
 
+    /// Looks up `element_id` in this document and returns its registered mock computed overflow modes.
+    pub fn computed_overflow_by_id(
+        &self,
+        element_id: &str,
+    ) -> Option<crate::dom::element::ComputedOverflow> {
+        MOCK_COMPUTED_OVERFLOW.with(|cell| cell.borrow().get(element_id).copied())
+    }
+
+    /// Registers a deterministic computed overflow value for `element_id` in host unit tests.
+    pub fn set_computed_overflow(
+        &self,
+        element_id: &str,
+        overflow: crate::dom::element::ComputedOverflow,
+    ) {
+        MOCK_COMPUTED_OVERFLOW.with(|cell| {
+            cell.borrow_mut().insert(element_id.to_string(), overflow);
+        });
+    }
+
+    /// Removes any registered mock computed overflow override for `element_id`.
+    pub fn clear_computed_overflow(&self, element_id: &str) {
+        MOCK_COMPUTED_OVERFLOW.with(|cell| {
+            cell.borrow_mut().remove(element_id);
+        });
+    }
+
     /// Requests mock focus.
     pub fn set_focus(&self, element_id: &str) -> Result<(), crate::error::HostError> {
         self.set_focus_with_options(element_id, crate::dom::element::FocusOptions::default())
@@ -248,6 +274,85 @@ impl Document {
         0
     }
 
+    /// Dispatches a window blur notification to all registered mock window blur observers.
+    pub fn dispatch_window_blur(&self) {
+        let handles = MOCK_WINDOW_BLUR_OBSERVERS.with(|cell| {
+            let Ok(reg) = cell.try_borrow() else {
+                return Vec::new();
+            };
+            reg.values().cloned().collect::<Vec<_>>()
+        });
+        for handle in handles {
+            if let Ok(mut cb) = handle.try_borrow_mut() {
+                cb();
+            }
+        }
+    }
+
+    /// Dispatches a window focus notification to all registered mock window focus observers.
+    pub fn dispatch_window_focus(&self) {
+        let handles = MOCK_WINDOW_FOCUS_OBSERVERS.with(|cell| {
+            let Ok(reg) = cell.try_borrow() else {
+                return Vec::new();
+            };
+            reg.values().cloned().collect::<Vec<_>>()
+        });
+        for handle in handles {
+            if let Ok(mut cb) = handle.try_borrow_mut() {
+                cb();
+            }
+        }
+    }
+
+    /// Dispatches a window resize notification to all registered mock window resize observers.
+    pub fn dispatch_window_resize(&self) {
+        let handles = MOCK_WINDOW_RESIZE_OBSERVERS.with(|cell| {
+            let Ok(reg) = cell.try_borrow() else {
+                return Vec::new();
+            };
+            reg.values().cloned().collect::<Vec<_>>()
+        });
+        for handle in handles {
+            if let Ok(mut cb) = handle.try_borrow_mut() {
+                cb();
+            }
+        }
+    }
+
+    /// Dispatches a non-passive `touchmove` event to document-capture (`None`) observers first
+    /// in subscription order, then matching target-scoped observers without short-circuiting.
+    ///
+    /// Returns `true` when at least one observer requested cancellation and `event.cancelable` is `true`.
+    pub fn dispatch_touch_move(
+        &self,
+        target_id: Option<&str>,
+        event: crate::dom::observer::TouchMoveEvent,
+    ) -> bool {
+        let (doc_handles, target_handles) = MOCK_TOUCH_MOVE_OBSERVERS.with(|cell| {
+            let Ok(reg) = cell.try_borrow() else {
+                return (Vec::new(), Vec::new());
+            };
+            let mut doc_list = Vec::new();
+            let mut target_list = Vec::new();
+            for entry in reg.values() {
+                match entry.target_id.as_deref() {
+                    None => doc_list.push(entry.callback.clone()),
+                    Some(id) if target_id == Some(id) => target_list.push(entry.callback.clone()),
+                    Some(_) => {}
+                }
+            }
+            (doc_list, target_list)
+        });
+
+        let mut any_prevented = false;
+        for handle in doc_handles.into_iter().chain(target_handles) {
+            if let Ok(mut cb) = handle.try_borrow_mut() {
+                any_prevented |= cb(event);
+            }
+        }
+        any_prevented && event.cancelable
+    }
+
     /// Dispatches an animation completion signal for testing / host API parity.
     pub fn dispatch_animation_end(&self, _element_id: &str, _animation_name: &str) {}
 
@@ -372,10 +477,98 @@ pub(crate) fn observe_pointer_up(
     ))
 }
 
-pub(crate) fn observe_window_blur(
-    _callback: Box<dyn FnMut() + 'static>,
+pub(crate) fn observe_touch_move_non_passive(
+    target_id: Option<&str>,
+    callback: Box<dyn FnMut(crate::dom::observer::TouchMoveEvent) -> bool + 'static>,
 ) -> crate::error::Result<crate::watcher_guard::WatcherGuard> {
-    Ok(crate::watcher_guard::WatcherGuard::noop())
+    let sub_id = crate::internal::next_subscription_id();
+    MOCK_TOUCH_MOVE_OBSERVERS.with(|cell| {
+        cell.borrow_mut().insert(
+            sub_id,
+            MockTouchMoveObserver {
+                target_id: target_id.map(ToString::to_string),
+                callback: std::rc::Rc::new(std::cell::RefCell::new(callback)),
+            },
+        );
+    });
+    Ok(crate::watcher_guard::WatcherGuard::with_cleanup(
+        "mock_touch_move_non_passive_observer",
+        sub_id,
+        None,
+        move || {
+            MOCK_TOUCH_MOVE_OBSERVERS.with(|cell| {
+                if let Ok(mut reg) = cell.try_borrow_mut() {
+                    reg.remove(&sub_id);
+                }
+            });
+        },
+    ))
+}
+
+pub(crate) fn observe_window_blur(
+    callback: Box<dyn FnMut() + 'static>,
+) -> crate::error::Result<crate::watcher_guard::WatcherGuard> {
+    let sub_id = crate::internal::next_subscription_id();
+    MOCK_WINDOW_BLUR_OBSERVERS.with(|cell| {
+        cell.borrow_mut()
+            .insert(sub_id, std::rc::Rc::new(std::cell::RefCell::new(callback)));
+    });
+    Ok(crate::watcher_guard::WatcherGuard::with_cleanup(
+        "mock_window_blur_observer",
+        sub_id,
+        None,
+        move || {
+            MOCK_WINDOW_BLUR_OBSERVERS.with(|cell| {
+                if let Ok(mut reg) = cell.try_borrow_mut() {
+                    reg.remove(&sub_id);
+                }
+            });
+        },
+    ))
+}
+
+pub(crate) fn observe_window_focus(
+    callback: Box<dyn FnMut() + 'static>,
+) -> crate::error::Result<crate::watcher_guard::WatcherGuard> {
+    let sub_id = crate::internal::next_subscription_id();
+    MOCK_WINDOW_FOCUS_OBSERVERS.with(|cell| {
+        cell.borrow_mut()
+            .insert(sub_id, std::rc::Rc::new(std::cell::RefCell::new(callback)));
+    });
+    Ok(crate::watcher_guard::WatcherGuard::with_cleanup(
+        "mock_window_focus_observer",
+        sub_id,
+        None,
+        move || {
+            MOCK_WINDOW_FOCUS_OBSERVERS.with(|cell| {
+                if let Ok(mut reg) = cell.try_borrow_mut() {
+                    reg.remove(&sub_id);
+                }
+            });
+        },
+    ))
+}
+
+pub(crate) fn observe_window_resize(
+    callback: Box<dyn FnMut() + 'static>,
+) -> crate::error::Result<crate::watcher_guard::WatcherGuard> {
+    let sub_id = crate::internal::next_subscription_id();
+    MOCK_WINDOW_RESIZE_OBSERVERS.with(|cell| {
+        cell.borrow_mut()
+            .insert(sub_id, std::rc::Rc::new(std::cell::RefCell::new(callback)));
+    });
+    Ok(crate::watcher_guard::WatcherGuard::with_cleanup(
+        "mock_window_resize_observer",
+        sub_id,
+        None,
+        move || {
+            MOCK_WINDOW_RESIZE_OBSERVERS.with(|cell| {
+                if let Ok(mut reg) = cell.try_borrow_mut() {
+                    reg.remove(&sub_id);
+                }
+            });
+        },
+    ))
 }
 
 pub(crate) fn observe_scroll(
@@ -408,6 +601,9 @@ pub(crate) fn observe_element_scroll(
 std::thread_local! {
     static MOCK_COMPUTED_Z_INDEX: std::cell::RefCell<std::collections::HashMap<String, String>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+    static MOCK_COMPUTED_OVERFLOW: std::cell::RefCell<
+        std::collections::HashMap<String, crate::dom::element::ComputedOverflow>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
     static MOCK_IMAGE_STATES: std::cell::RefCell<std::collections::HashMap<String, crate::dom::observer::ImageLoadStatus>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     static MOCK_IMAGE_OBSERVERS: std::cell::RefCell<
@@ -420,6 +616,25 @@ std::thread_local! {
             std::rc::Rc<std::cell::RefCell<Box<dyn FnMut(crate::dom::observer::DocumentVisibility)>>>,
         >,
     > = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    static MOCK_WINDOW_BLUR_OBSERVERS: std::cell::RefCell<
+        std::collections::BTreeMap<u64, std::rc::Rc<std::cell::RefCell<Box<dyn FnMut()>>>>,
+    > = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    static MOCK_WINDOW_FOCUS_OBSERVERS: std::cell::RefCell<
+        std::collections::BTreeMap<u64, std::rc::Rc<std::cell::RefCell<Box<dyn FnMut()>>>>,
+    > = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    static MOCK_WINDOW_RESIZE_OBSERVERS: std::cell::RefCell<
+        std::collections::BTreeMap<u64, std::rc::Rc<std::cell::RefCell<Box<dyn FnMut()>>>>,
+    > = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    static MOCK_TOUCH_MOVE_OBSERVERS: std::cell::RefCell<
+        std::collections::BTreeMap<u64, MockTouchMoveObserver>,
+    > = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+struct MockTouchMoveObserver {
+    target_id: Option<String>,
+    callback: std::rc::Rc<
+        std::cell::RefCell<Box<dyn FnMut(crate::dom::observer::TouchMoveEvent) -> bool>>,
+    >,
 }
 
 struct MockImageObserver {

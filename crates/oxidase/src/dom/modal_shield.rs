@@ -128,11 +128,11 @@ pub fn inert_others(keep_ids: &[&str]) -> ModalShieldGuard {
 pub fn shield_others_with_mode(keep_ids: &[&str], mode: ModalShieldMode) -> ModalShieldGuard {
     #[cfg(target_arch = "wasm32")]
     {
-        return wasm_impl::shield_others_web(keep_ids, mode);
+        wasm_impl::shield_others_web(keep_ids, mode)
     }
     #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
     {
-        return native_impl::shield_others_native(keep_ids, mode);
+        native_impl::shield_others_native(keep_ids, mode)
     }
     #[cfg(all(not(target_arch = "wasm32"), not(feature = "native")))]
     {
@@ -482,7 +482,7 @@ mod native_impl {
                 && el
                     .attrs
                     .iter()
-                    .any(|a| (&*a.name.local).eq_ignore_ascii_case("aria-live"))
+                    .any(|a| str::eq_ignore_ascii_case(&a.name.local, "aria-live"))
                 && !out.contains(&nid)
             {
                 out.push(nid);

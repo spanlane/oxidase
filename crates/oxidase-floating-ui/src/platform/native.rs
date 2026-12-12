@@ -12,7 +12,7 @@ use crate::error::{Error, Result};
 use crate::geometry::{Coords, Dimensions, ElementOrVirtual, ElementRects, Rect, SideObject};
 use crate::types::{
     Boundary, FloatingPlatform, GetClippingRectArgs, GetElementRectsArgs, MiddlewareState,
-    Platform,
+    Platform, RootBoundary,
 };
 
 static GENERATED_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -70,6 +70,32 @@ pub fn get_root_viewport_rect(base: &BaseDocument) -> Rect {
     Rect::new(0.0, 0.0, width, height)
 }
 
+/// Returns the full document bounding rectangle in viewport-relative CSS pixels.
+pub fn get_document_rect(base: &BaseDocument) -> Rect {
+    let vp = get_root_viewport_rect(base);
+    let scroll = base.viewport_scroll();
+    let (width, height) = base
+        .try_root_element()
+        .map(|root| {
+            let sw = root.scroll_width() as f64;
+            let sh = root.scroll_height() as f64;
+            let cw = root.client_width() as f64;
+            let ch = root.client_height() as f64;
+            (sw.max(cw).max(vp.width), sh.max(ch).max(vp.height))
+        })
+        .unwrap_or((vp.width, vp.height));
+    Rect::new(-scroll.x, -scroll.y, width, height)
+}
+
+/// Resolves a [`RootBoundary`] to a viewport-relative rectangle in CSS pixels.
+pub fn get_root_boundary_rect(base: &BaseDocument, root_boundary: RootBoundary) -> Rect {
+    match root_boundary {
+        RootBoundary::Viewport | RootBoundary::LayoutViewport => get_root_viewport_rect(base),
+        RootBoundary::Document => get_document_rect(base),
+        RootBoundary::Rect(rect) => rect,
+    }
+}
+
 /// Intersects two rectangles, returning an empty rectangle if there is no intersection.
 fn intersect_rect(a: &Rect, b: &Rect) -> Rect {
     let left = a.x.max(b.x);
@@ -120,7 +146,29 @@ pub fn get_clipping_rect_for_node(
     node_id: NodeId,
     boundary: Boundary<String>,
 ) -> Result<Rect> {
-    get_clipping_rect_for_node_with_resolver(base, node_id, boundary, |id| base.get_element_by_id(id))
+    get_clipping_rect_for_node_with_root_boundary_and_resolver(
+        base,
+        node_id,
+        boundary,
+        RootBoundary::Viewport,
+        |id| base.get_element_by_id(id),
+    )
+}
+
+/// Calculates the clipping boundary rectangle for a native node constrained by both `boundary` and `root_boundary`.
+pub fn get_clipping_rect_for_node_with_root_boundary(
+    base: &BaseDocument,
+    node_id: NodeId,
+    boundary: Boundary<String>,
+    root_boundary: RootBoundary,
+) -> Result<Rect> {
+    get_clipping_rect_for_node_with_root_boundary_and_resolver(
+        base,
+        node_id,
+        boundary,
+        root_boundary,
+        |id| base.get_element_by_id(id),
+    )
 }
 
 /// Calculates the clipping boundary rectangle for a native node resolving element IDs via a custom resolver.
@@ -133,23 +181,57 @@ pub fn get_clipping_rect_for_node_with_resolver<F>(
 where
     F: Fn(&str) -> Option<NodeId>,
 {
-    let vp_rect = get_root_viewport_rect(base);
+    get_clipping_rect_for_node_with_root_boundary_and_resolver(
+        base,
+        node_id,
+        boundary,
+        RootBoundary::Viewport,
+        resolve_id,
+    )
+}
+
+/// Calculates the clipping boundary rectangle for a native node constrained by both `boundary` and
+/// `root_boundary`, resolving element IDs via a custom resolver.
+pub fn get_clipping_rect_for_node_with_root_boundary_and_resolver<F>(
+    base: &BaseDocument,
+    node_id: NodeId,
+    boundary: Boundary<String>,
+    root_boundary: RootBoundary,
+    resolve_id: F,
+) -> Result<Rect>
+where
+    F: Fn(&str) -> Option<NodeId>,
+{
+    let is_custom_root = matches!(root_boundary, RootBoundary::Rect(_));
+    let root_rect = get_root_boundary_rect(base, root_boundary);
     match boundary {
-        Boundary::RootViewport | Boundary::Document => Ok(vp_rect),
-        Boundary::Custom(rect) => Ok(rect),
+        Boundary::RootViewport => Ok(root_rect),
+        Boundary::Document => {
+            let doc_rect = get_document_rect(base);
+            if is_custom_root {
+                Ok(intersect_rect(&doc_rect, &root_rect))
+            } else {
+                Ok(doc_rect)
+            }
+        }
+        Boundary::Custom(rect) => {
+            if is_custom_root {
+                Ok(intersect_rect(&rect, &root_rect))
+            } else {
+                Ok(rect)
+            }
+        }
         Boundary::Element(id) => {
-            let target_node = resolve_id(&id)
-                .ok_or(Error::ElementNotFound(id))?;
+            let target_node = resolve_id(&id).ok_or(Error::ElementNotFound(id))?;
             let rect = measure_node_rect(base, target_node).ok_or_else(|| {
                 Error::Unsupported(format!("Could not measure element {:?}", target_node))
             })?;
-            Ok(intersect_rect(&vp_rect, &rect))
+            Ok(intersect_rect(&root_rect, &rect))
         }
         Boundary::Elements(ids) => {
-            let mut current = vp_rect;
+            let mut current = root_rect;
             for id in ids {
-                let target_node = resolve_id(&id)
-                    .ok_or(Error::ElementNotFound(id))?;
+                let target_node = resolve_id(&id).ok_or(Error::ElementNotFound(id))?;
                 let rect = measure_node_rect(base, target_node).ok_or_else(|| {
                     Error::Unsupported(format!("Could not measure element {:?}", target_node))
                 })?;
@@ -159,7 +241,7 @@ where
         }
         Boundary::ClippingAncestors => {
             let ancestors = get_node_overflow_ancestors(base, node_id);
-            let mut current = vp_rect;
+            let mut current = root_rect;
             for anc_id in ancestors {
                 if let Some(rect) = measure_node_rect(base, anc_id) {
                     current = intersect_rect(&current, &rect);
@@ -308,24 +390,51 @@ impl NativeFloatingPlatform {
 
     /// Computes the visible clipping boundary rect for an element constrained by boundary rules.
     pub fn get_clipping_rect(&self, element_id: &str, boundary: Boundary<String>) -> Result<Rect> {
+        self.get_clipping_rect_with_root_boundary(element_id, boundary, RootBoundary::Viewport)
+    }
+
+    /// Computes the visible clipping boundary rect constrained by both `boundary` and `root_boundary`.
+    pub fn get_clipping_rect_with_root_boundary(
+        &self,
+        element_id: &str,
+        boundary: Boundary<String>,
+        root_boundary: RootBoundary,
+    ) -> Result<Rect> {
         if element_id == super::DOCUMENT_ELEMENT_SENTINEL {
             let base = self.doc.try_borrow().map_err(|_| {
                 Error::Unsupported("Document currently mutably borrowed".to_string())
             })?;
-            let vp_rect = get_root_viewport_rect(&base);
+            let is_custom_root = matches!(root_boundary, RootBoundary::Rect(_));
+            let root_rect = get_root_boundary_rect(&base, root_boundary.clone());
             return match boundary {
-                Boundary::ClippingAncestors | Boundary::RootViewport | Boundary::Document => {
-                    Ok(vp_rect)
+                Boundary::ClippingAncestors | Boundary::RootViewport => Ok(root_rect),
+                Boundary::Document => {
+                    let doc_rect = get_document_rect(&base);
+                    if is_custom_root {
+                        Ok(intersect_rect(&doc_rect, &root_rect))
+                    } else {
+                        Ok(doc_rect)
+                    }
                 }
-                Boundary::Custom(rect) => Ok(rect),
+                Boundary::Custom(rect) => {
+                    if is_custom_root {
+                        Ok(intersect_rect(&rect, &root_rect))
+                    } else {
+                        Ok(rect)
+                    }
+                }
                 other => {
                     let root_id = base
                         .try_root_element()
                         .map(|root| root.id)
                         .unwrap_or_else(|| base.root_node().id);
-                    get_clipping_rect_for_node_with_resolver(&base, root_id, other, |id| {
-                        self.get_element_by_id(id)
-                    })
+                    get_clipping_rect_for_node_with_root_boundary_and_resolver(
+                        &base,
+                        root_id,
+                        other,
+                        root_boundary,
+                        |id| self.get_element_by_id(id),
+                    )
                 }
             };
         }
@@ -335,10 +444,11 @@ impl NativeFloatingPlatform {
         let base = self.doc.try_borrow().map_err(|_| {
             Error::Unsupported("Document currently mutably borrowed".to_string())
         })?;
-        get_clipping_rect_for_node_with_resolver(
+        get_clipping_rect_for_node_with_root_boundary_and_resolver(
             &base,
             node_id,
             boundary,
+            root_boundary,
             |id| self.get_element_by_id(id),
         )
     }
@@ -424,6 +534,15 @@ impl FloatingPlatform for NativeFloatingPlatform {
         self.get_clipping_rect(element_id, boundary)
     }
 
+    fn get_clipping_rect_with_root_boundary(
+        &self,
+        element_id: &str,
+        boundary: Boundary<String>,
+        root_boundary: RootBoundary,
+    ) -> Result<Rect> {
+        self.get_clipping_rect_with_root_boundary(element_id, boundary, root_boundary)
+    }
+
     fn get_dimensions(&self, element_id: &str) -> Result<Dimensions> {
         self.get_dimensions(element_id)
     }
@@ -499,7 +618,14 @@ impl Platform<NodeId, ()> for NativeFloatingPlatform {
         let Ok(base) = self.doc.try_borrow() else {
             return Rect::default();
         };
-        get_clipping_rect_for_node(&base, *args.element, boundary).unwrap_or_default()
+        get_clipping_rect_for_node_with_root_boundary_and_resolver(
+            &base,
+            *args.element,
+            boundary,
+            args.root_boundary,
+            |id| self.get_element_by_id(id),
+        )
+        .unwrap_or_default()
     }
 
     fn get_dimensions(&self, element: &NodeId) -> Dimensions {
@@ -555,7 +681,13 @@ impl Platform<String, ()> for NativeFloatingPlatform {
     }
 
     fn get_clipping_rect(&self, args: GetClippingRectArgs<String>) -> Rect {
-        FloatingPlatform::get_clipping_rect(self, args.element, args.boundary).unwrap_or_default()
+        FloatingPlatform::get_clipping_rect_with_root_boundary(
+            self,
+            args.element,
+            args.boundary,
+            args.root_boundary,
+        )
+        .unwrap_or_default()
     }
 
     fn get_dimensions(&self, element: &String) -> Dimensions {
@@ -802,5 +934,81 @@ mod tests {
             measure_node_rect(&doc, child_id).expect("child rect after scroll");
         assert!((child_after_scroll.x - 130.0).abs() < 1e-3);
         assert!((child_after_scroll.y - 95.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_document_element_sentinel_honors_root_boundary_rect_and_document() {
+        use blitz_dom::{Attribute, QualName, local_name, ns};
+
+        let mut doc = BaseDocument::new(DocumentConfig::default());
+        {
+            let mut vp = doc.viewport_mut();
+            vp.window_size = (800, 600);
+            vp.hidpi_scale = 1.0;
+        }
+        let doc_root = doc.root_node().id;
+        {
+            let mut mutator = doc.mutate();
+            let html = mutator.create_element(
+                QualName::new(None, ns!(), local_name!("html")),
+                vec![Attribute {
+                    name: QualName::new(None, ns!(), local_name!("style")),
+                    value: "margin: 0; padding: 0; width: 1280px; height: 2000px; display: block;"
+                        .into(),
+                }],
+            );
+            let body = mutator.create_element(
+                QualName::new(None, ns!(), local_name!("body")),
+                vec![Attribute {
+                    name: QualName::new(None, ns!(), local_name!("style")),
+                    value: "margin: 0; padding: 0; width: 1280px; height: 2000px; display: block;"
+                        .into(),
+                }],
+            );
+            mutator.append_children(html, &[body]);
+            mutator.append_children(doc_root, &[html]);
+        }
+        doc.resolve_at_time_origin();
+        doc.set_viewport_scroll(blitz_dom::Point { x: 0.0, y: 250.0 });
+
+        let platform = NativeFloatingPlatform::from_base(doc);
+        let sentinel = crate::platform::DOCUMENT_ELEMENT_SENTINEL;
+
+        let custom_root = Rect::new(10.0, 20.0, 150.0, 140.0);
+        let clip_rect = FloatingPlatform::get_clipping_rect_with_root_boundary(
+            &platform,
+            sentinel,
+            Boundary::ClippingAncestors,
+            RootBoundary::Rect(custom_root),
+        )
+        .expect("sentinel with RootBoundary::Rect must succeed");
+        assert_eq!(clip_rect, custom_root);
+
+        let clip_doc = FloatingPlatform::get_clipping_rect_with_root_boundary(
+            &platform,
+            sentinel,
+            Boundary::ClippingAncestors,
+            RootBoundary::Document,
+        )
+        .expect("sentinel with RootBoundary::Document must succeed");
+        assert_eq!(clip_doc, Rect::new(0.0, -250.0, 1280.0, 2000.0));
+
+        let clip_vp = FloatingPlatform::get_clipping_rect_with_root_boundary(
+            &platform,
+            sentinel,
+            Boundary::RootViewport,
+            RootBoundary::Viewport,
+        )
+        .expect("sentinel with RootBoundary::Viewport must succeed");
+        assert_eq!(clip_vp, Rect::new(0.0, 0.0, 800.0, 600.0));
+
+        let clip_layout_vp = FloatingPlatform::get_clipping_rect_with_root_boundary(
+            &platform,
+            sentinel,
+            Boundary::RootViewport,
+            RootBoundary::LayoutViewport,
+        )
+        .expect("sentinel with RootBoundary::LayoutViewport must succeed");
+        assert_eq!(clip_layout_vp, Rect::new(0.0, 0.0, 800.0, 600.0));
     }
 }

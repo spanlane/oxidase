@@ -184,10 +184,7 @@ impl RafFrameRegistry {
     }
 
     pub(crate) fn dispatch_step(registry: &RefCell<Self>, timestamp_ms: f64) -> Option<i32> {
-        let prepared = registry.borrow_mut().prepare_step(timestamp_ms);
-        let Some(prepared) = prepared else {
-            return None;
-        };
+        let prepared = registry.borrow_mut().prepare_step(timestamp_ms)?;
 
         for (_, req) in prepared.one_shots {
             if req.active.get() {

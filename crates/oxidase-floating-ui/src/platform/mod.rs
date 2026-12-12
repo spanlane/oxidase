@@ -5,6 +5,7 @@
 
 pub use crate::types::FloatingPlatform;
 
+#[cfg_attr(not(any(target_arch = "wasm32", feature = "native")), allow(dead_code))]
 pub(crate) const DOCUMENT_ELEMENT_SENTINEL: &str = "__oxidase_document_element__";
 
 #[cfg(target_arch = "wasm32")]

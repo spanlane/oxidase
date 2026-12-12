@@ -201,6 +201,21 @@ impl CaptureEvent {
     }
 }
 
+/// Host-neutral payload for a non-passive `touchmove` event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TouchMoveEvent {
+    /// Viewport X coordinate of the primary active touch point.
+    pub client_x: f64,
+    /// Viewport Y coordinate of the primary active touch point.
+    pub client_y: f64,
+    /// Number of currently active touch points (`TouchEvent.touches.length`).
+    pub touch_count: u32,
+    /// Platform touch identifier of the primary touch point (`Touch.identifier`).
+    pub identifier: i32,
+    /// Whether the underlying host event is cancelable (`Event.cancelable`).
+    pub cancelable: bool,
+}
+
 /// Lifecycle events for CSS animations and transitions during element presence phases.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransitionLifecycleEvent {
@@ -275,9 +290,31 @@ pub fn observe_pointer_up(callback: impl FnMut() + 'static) -> Result<WatcherGua
     crate::dom::backend::observe_pointer_up(Box::new(callback))
 }
 
+/// Observes non-passive `touchmove` events on the target element (`Some(element_id)`) or
+/// document in capture phase (`None`).
+///
+/// The callback returns `true` to invoke `preventDefault()` when `event.cancelable` is `true`,
+/// or `false` to preserve native scroll behavior.
+pub fn observe_touch_move_non_passive(
+    target_id: Option<&str>,
+    callback: impl FnMut(TouchMoveEvent) -> bool + 'static,
+) -> Result<WatcherGuard> {
+    crate::dom::backend::observe_touch_move_non_passive(target_id, Box::new(callback))
+}
+
 /// Observes host window `blur` events across Web and Native hosts.
 pub fn observe_window_blur(callback: impl FnMut() + 'static) -> Result<WatcherGuard> {
     crate::dom::backend::observe_window_blur(Box::new(callback))
+}
+
+/// Observes host window `focus` events across Web, Native, and Mock hosts.
+pub fn observe_window_focus(callback: impl FnMut() + 'static) -> Result<WatcherGuard> {
+    crate::dom::backend::observe_window_focus(Box::new(callback))
+}
+
+/// Observes host window `resize` events across Web, Native, and Mock hosts.
+pub fn observe_window_resize(callback: impl FnMut() + 'static) -> Result<WatcherGuard> {
+    crate::dom::backend::observe_window_resize(Box::new(callback))
 }
 
 /// Observes scroll events across viewport and scrollable ancestor containers.

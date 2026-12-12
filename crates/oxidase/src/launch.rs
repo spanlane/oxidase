@@ -156,6 +156,12 @@ fn __OxidaseNativeHostedRoot() -> Element {
         dioxus_native::winit::event::WindowEvent::Focused(false) => {
             crate::dom::document().dispatch_window_blur();
         }
+        dioxus_native::winit::event::WindowEvent::Focused(true) => {
+            crate::dom::document().dispatch_window_focus();
+        }
+        dioxus_native::winit::event::WindowEvent::SurfaceResized(_) => {
+            crate::dom::document().dispatch_window_resize();
+        }
         _ => {}
     });
 

@@ -13,7 +13,7 @@ use crate::geometry::{
 };
 use crate::types::{
     Boundary, FloatingPlatform, GetClippingRectArgs, GetElementRectsArgs, MiddlewareState,
-    Platform,
+    Platform, RootBoundary,
 };
 
 static GENERATED_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -299,27 +299,67 @@ pub fn get_clipping_element_ancestors(element: &Element) -> Vec<Element> {
     result
 }
 
-/// Queries the root viewport rectangle.
-pub fn get_viewport_rect() -> Result<Rect> {
+/// Queries the layout viewport rectangle (`documentElement.clientWidth/clientHeight`,
+/// falling back to `window.innerWidth/innerHeight`).
+pub fn get_layout_viewport_rect() -> Result<Rect> {
     let win = get_window()?;
-    let width = win.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let height = win.inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let (doc_w, doc_h) = win
+        .document()
+        .and_then(|doc| doc.document_element())
+        .map(|el| (el.client_width() as f64, el.client_height() as f64))
+        .unwrap_or((0.0, 0.0));
+    let width = if doc_w > 0.0 {
+        doc_w
+    } else {
+        win.inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(0.0)
+    };
+    let height = if doc_h > 0.0 {
+        doc_h
+    } else {
+        win.inner_height()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0)
+    };
     Ok(Rect::new(0.0, 0.0, width, height))
 }
 
-/// Queries the full document bounding rectangle.
+/// Queries the visual viewport rectangle (`window.visualViewport`), falling back to
+/// [`get_layout_viewport_rect`] when unavailable.
+pub fn get_viewport_rect() -> Result<Rect> {
+    let win = get_window()?;
+    if let Some(vv) = win.visual_viewport() {
+        let width = vv.width();
+        let height = vv.height();
+        if width > 0.0 && height > 0.0 {
+            return Ok(Rect::new(vv.offset_left(), vv.offset_top(), width, height));
+        }
+    }
+    get_layout_viewport_rect()
+}
+
+/// Queries the full document bounding rectangle in viewport-relative coordinates.
 pub fn get_document_rect() -> Result<Rect> {
+    let win = get_window()?;
     let doc = get_document()?;
     let doc_el = doc
         .document_element()
         .ok_or_else(|| Error::Unsupported("No documentElement".into()))?;
-    let scroll_width = doc_el.scroll_width() as f64;
-    let scroll_height = doc_el.scroll_height() as f64;
-    let client_width = doc_el.client_width() as f64;
-    let client_height = doc_el.client_height() as f64;
-    let width = scroll_width.max(client_width);
-    let height = scroll_height.max(client_height);
-    Ok(Rect::new(0.0, 0.0, width, height))
+    let width = (doc_el.scroll_width() as f64).max(doc_el.client_width() as f64);
+    let height = (doc_el.scroll_height() as f64).max(doc_el.client_height() as f64);
+    let scroll_x = win.scroll_x().unwrap_or(0.0);
+    let scroll_y = win.scroll_y().unwrap_or(0.0);
+    Ok(Rect::new(-scroll_x, -scroll_y, width, height))
+}
+
+/// Resolves a [`RootBoundary`] to a viewport-relative rectangle.
+pub fn get_root_boundary_rect(root_boundary: RootBoundary) -> Result<Rect> {
+    match root_boundary {
+        RootBoundary::Viewport => get_viewport_rect(),
+        RootBoundary::LayoutViewport => get_layout_viewport_rect(),
+        RootBoundary::Document => get_document_rect(),
+        RootBoundary::Rect(rect) => Ok(rect),
+    }
 }
 
 /// Intersects two rectangles, returning an empty rectangle if there is no intersection.
@@ -333,21 +373,39 @@ fn intersect_rect(a: &Rect, b: &Rect) -> Rect {
     Rect::new(left, top, width, height)
 }
 
-/// Calculates the clipping boundary rectangle for an element under boundary constraints.
-pub fn get_clipping_rect(element: &Element, boundary: Boundary<String>) -> Result<Rect> {
-    let vp_rect = get_viewport_rect()?;
+/// Calculates the clipping boundary rectangle for an element constrained by both `boundary` and `root_boundary`.
+pub fn get_clipping_rect_with_root_boundary(
+    element: &Element,
+    boundary: Boundary<String>,
+    root_boundary: RootBoundary,
+) -> Result<Rect> {
+    let is_custom_root = matches!(root_boundary, RootBoundary::Rect(_));
+    let root_rect = get_root_boundary_rect(root_boundary)?;
     match boundary {
-        Boundary::RootViewport => Ok(vp_rect),
-        Boundary::Document => get_document_rect(),
-        Boundary::Custom(rect) => Ok(rect),
+        Boundary::RootViewport => Ok(root_rect),
+        Boundary::Document => {
+            let doc_rect = get_document_rect()?;
+            if is_custom_root {
+                Ok(intersect_rect(&doc_rect, &root_rect))
+            } else {
+                Ok(doc_rect)
+            }
+        }
+        Boundary::Custom(rect) => {
+            if is_custom_root {
+                Ok(intersect_rect(&rect, &root_rect))
+            } else {
+                Ok(rect)
+            }
+        }
         Boundary::Element(id) => {
             let el = get_element_by_id(&id)?;
             let r = el.get_bounding_client_rect();
             let el_rect = Rect::new(r.left(), r.top(), r.width(), r.height());
-            Ok(intersect_rect(&el_rect, &vp_rect))
+            Ok(intersect_rect(&el_rect, &root_rect))
         }
         Boundary::Elements(ids) => {
-            let mut current = vp_rect;
+            let mut current = root_rect;
             for id in ids {
                 let el = get_element_by_id(&id)?;
                 let r = el.get_bounding_client_rect();
@@ -358,7 +416,7 @@ pub fn get_clipping_rect(element: &Element, boundary: Boundary<String>) -> Resul
         }
         Boundary::ClippingAncestors => {
             let ancestors = get_clipping_element_ancestors(element);
-            let mut current = vp_rect;
+            let mut current = root_rect;
             for anc in ancestors {
                 let r = anc.get_bounding_client_rect();
                 let client_left = anc.client_left() as f64;
@@ -380,6 +438,11 @@ pub fn get_clipping_rect(element: &Element, boundary: Boundary<String>) -> Resul
             Ok(current)
         }
     }
+}
+
+/// Calculates the clipping boundary rectangle for an element under boundary constraints.
+pub fn get_clipping_rect(element: &Element, boundary: Boundary<String>) -> Result<Rect> {
+    get_clipping_rect_with_root_boundary(element, boundary, RootBoundary::Viewport)
 }
 
 /// Measures element rects for positioning.
@@ -446,21 +509,46 @@ impl WebFloatingPlatform {
 
     /// Computes the visible clipping boundary rect for an element constrained by boundary rules.
     pub fn get_clipping_rect(&self, element_id: &str, boundary: Boundary<String>) -> Result<Rect> {
+        self.get_clipping_rect_with_root_boundary(element_id, boundary, RootBoundary::Viewport)
+    }
+
+    /// Computes the visible clipping boundary rect constrained by both `boundary` and `root_boundary`.
+    pub fn get_clipping_rect_with_root_boundary(
+        &self,
+        element_id: &str,
+        boundary: Boundary<String>,
+        root_boundary: RootBoundary,
+    ) -> Result<Rect> {
         if element_id == super::DOCUMENT_ELEMENT_SENTINEL {
+            let is_custom_root = matches!(root_boundary, RootBoundary::Rect(_));
+            let root_rect = get_root_boundary_rect(root_boundary.clone())?;
             return match boundary {
-                Boundary::ClippingAncestors | Boundary::RootViewport => get_viewport_rect(),
-                Boundary::Document => get_document_rect(),
-                Boundary::Custom(rect) => Ok(rect),
+                Boundary::ClippingAncestors | Boundary::RootViewport => Ok(root_rect),
+                Boundary::Document => {
+                    let doc_rect = get_document_rect()?;
+                    if is_custom_root {
+                        Ok(intersect_rect(&doc_rect, &root_rect))
+                    } else {
+                        Ok(doc_rect)
+                    }
+                }
+                Boundary::Custom(rect) => {
+                    if is_custom_root {
+                        Ok(intersect_rect(&rect, &root_rect))
+                    } else {
+                        Ok(rect)
+                    }
+                }
                 other => {
                     let doc_el = get_document()?
                         .document_element()
                         .ok_or_else(|| Error::Unsupported("No documentElement".into()))?;
-                    get_clipping_rect(&doc_el, other)
+                    get_clipping_rect_with_root_boundary(&doc_el, other, root_boundary)
                 }
             };
         }
         let element = get_element_by_id(element_id)?;
-        get_clipping_rect(&element, boundary)
+        get_clipping_rect_with_root_boundary(&element, boundary, root_boundary)
     }
 
     /// Returns the layout dimensions (width, height) of an element by ID.
@@ -507,6 +595,15 @@ impl FloatingPlatform for WebFloatingPlatform {
         self.get_clipping_rect(element_id, boundary)
     }
 
+    fn get_clipping_rect_with_root_boundary(
+        &self,
+        element_id: &str,
+        boundary: Boundary<String>,
+        root_boundary: RootBoundary,
+    ) -> Result<Rect> {
+        self.get_clipping_rect_with_root_boundary(element_id, boundary, root_boundary)
+    }
+
     fn get_dimensions(&self, element_id: &str) -> Result<Dimensions> {
         self.get_dimensions(element_id)
     }
@@ -550,7 +647,8 @@ impl Platform<Element, Window> for WebFloatingPlatform {
                 Boundary::Elements(els.into_iter().map(|e| e.id()).collect())
             }
         };
-        get_clipping_rect(args.element, boundary).unwrap_or_default()
+        get_clipping_rect_with_root_boundary(args.element, boundary, args.root_boundary)
+            .unwrap_or_default()
     }
 
     fn get_dimensions(&self, element: &Element) -> Dimensions {
@@ -615,7 +713,13 @@ impl Platform<String, ()> for WebFloatingPlatform {
     }
 
     fn get_clipping_rect(&self, args: GetClippingRectArgs<String>) -> Rect {
-        FloatingPlatform::get_clipping_rect(self, args.element, args.boundary).unwrap_or_default()
+        FloatingPlatform::get_clipping_rect_with_root_boundary(
+            self,
+            args.element,
+            args.boundary,
+            args.root_boundary,
+        )
+        .unwrap_or_default()
     }
 
     fn get_dimensions(&self, element: &String) -> Dimensions {

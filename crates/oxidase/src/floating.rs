@@ -7,7 +7,7 @@ use oxidase_floating_ui::geometry::{
 use oxidase_floating_ui::platform::FloatingPlatform;
 use oxidase_floating_ui::types::{
     Boundary, ConvertOffsetParentRelativeRectToViewportRelativeRectArgs, GetClippingRectArgs,
-    GetElementRectsArgs, Platform,
+    GetElementRectsArgs, Platform, RootBoundary,
 };
 
 /// Unified Floating UI host platform adapter delegating to the active host backend.
@@ -94,6 +94,35 @@ impl FloatingPlatform for HostFloatingPlatform {
             #[cfg(not(any(target_arch = "wasm32", feature = "native")))]
             Inner::Uninhabited(never) => {
                 let _ = (element_id, boundary);
+                match *never {}
+            }
+        }
+    }
+
+    fn get_clipping_rect_with_root_boundary(
+        &self,
+        element_id: &str,
+        boundary: Boundary<String>,
+        root_boundary: RootBoundary,
+    ) -> oxidase_floating_ui::Result<Rect> {
+        match &self.0 {
+            #[cfg(target_arch = "wasm32")]
+            Inner::Web(platform) => FloatingPlatform::get_clipping_rect_with_root_boundary(
+                platform,
+                element_id,
+                boundary,
+                root_boundary,
+            ),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+            Inner::Native(platform) => FloatingPlatform::get_clipping_rect_with_root_boundary(
+                platform,
+                element_id,
+                boundary,
+                root_boundary,
+            ),
+            #[cfg(not(any(target_arch = "wasm32", feature = "native")))]
+            Inner::Uninhabited(never) => {
+                let _ = (element_id, boundary, root_boundary);
                 match *never {}
             }
         }

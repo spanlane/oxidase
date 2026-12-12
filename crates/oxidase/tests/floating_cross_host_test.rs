@@ -492,3 +492,105 @@ fn test_explicit_guard_stop_teardown() {
         );
     });
 }
+
+// 5. W0-4a HostFloatingPlatform::get_clipping_rect_with_root_boundary forwarding
+#[test]
+fn test_host_floating_platform_root_boundary_forwarding() {
+    use oxidase::floating::HostFloatingPlatform;
+    use oxidase_floating_ui::geometry::Rect as FloatingRect;
+    use oxidase_floating_ui::platform::FloatingPlatform;
+    use oxidase_floating_ui::types::{Boundary, RootBoundary};
+
+    let ctx = TestContext::new();
+    let _anchor_id = ctx.add_element(ctx.root_id, "button", "rb-anchor", 100.0, 100.0, 60.0, 30.0);
+    ctx.doc.resolve(0.0);
+
+    Document::with_current(ctx.doc.clone(), || {
+        let host_platform =
+            HostFloatingPlatform::current().expect("HostFloatingPlatform::current must be Some");
+        let custom = FloatingRect::new(0.0, 0.0, 150.0, 140.0);
+        let clip = host_platform
+            .get_clipping_rect_with_root_boundary(
+                "rb-anchor",
+                Boundary::ClippingAncestors,
+                RootBoundary::Rect(custom),
+            )
+            .expect("HostFloatingPlatform::get_clipping_rect_with_root_boundary must succeed");
+        assert_eq!(clip, custom);
+    });
+}
+
+// 6. W0-4b Window resize observer + watch_floating_auto_update with zero overflow ancestors
+#[test]
+fn test_window_resize_wiring_in_watch_floating_auto_update() {
+    use oxidase::dom::observe_window_resize;
+
+    let ctx = TestContext::new();
+    // No overflow ancestors at all — direct children of app-root
+    let _anchor_id = ctx.add_element(ctx.root_id, "button", "win-resize-anchor", 80.0, 80.0, 80.0, 30.0);
+    let _float_id = ctx.add_element(ctx.root_id, "div", "win-resize-float", 0.0, 0.0, 60.0, 30.0);
+    ctx.doc.resolve(0.0);
+
+    Document::with_current(ctx.doc.clone(), || {
+        // Direct observe_window_resize firing + drop teardown
+        let direct_hits = Rc::new(RefCell::new(0usize));
+        let dh = direct_hits.clone();
+        let direct_guard = observe_window_resize(move || {
+            *dh.borrow_mut() += 1;
+        })
+        .expect("observe_window_resize must succeed");
+        ctx.doc.dispatch_window_resize();
+        assert_eq!(*direct_hits.borrow(), 1);
+        drop(direct_guard);
+        ctx.doc.dispatch_window_resize();
+        assert_eq!(*direct_hits.borrow(), 1);
+
+        // Case A: ancestor_resize: true (with zero overflow ancestors) -> emits Update on dispatch_window_resize
+        let events_enabled = Rc::new(RefCell::new(Vec::<FloatingAutoUpdateEvent>::new()));
+        let ev_en = events_enabled.clone();
+        let mut opts_enabled =
+            FloatingAutoUpdateOptions::new(&["win-resize-anchor"], "win-resize-float");
+        opts_enabled.ancestor_resize = true;
+        let guard_enabled =
+            oxidase::watcher::watch_floating_auto_update_with_options(opts_enabled, move |evt| {
+                ev_en.borrow_mut().push(evt);
+            })
+            .expect("watch_floating_auto_update_with_options(ancestor_resize=true) must succeed");
+
+        ctx.doc.dispatch_window_resize();
+        oxidase::frame::tick(Duration::from_millis(16));
+        assert_eq!(
+            *events_enabled.borrow(),
+            vec![FloatingAutoUpdateEvent::Update],
+            "ancestor_resize=true must emit Update on window resize even with zero overflow ancestors"
+        );
+
+        drop(guard_enabled);
+        ctx.doc.dispatch_window_resize();
+        oxidase::frame::tick(Duration::from_millis(16));
+        assert_eq!(
+            events_enabled.borrow().len(),
+            1,
+            "dropped auto-update guard must remove window resize observer"
+        );
+
+        // Case B: ancestor_resize: false -> emits zero updates on dispatch_window_resize
+        let events_disabled = Rc::new(RefCell::new(Vec::<FloatingAutoUpdateEvent>::new()));
+        let ev_dis = events_disabled.clone();
+        let mut opts_disabled =
+            FloatingAutoUpdateOptions::new(&["win-resize-anchor"], "win-resize-float");
+        opts_disabled.ancestor_resize = false;
+        let _guard_disabled =
+            oxidase::watcher::watch_floating_auto_update_with_options(opts_disabled, move |evt| {
+                ev_dis.borrow_mut().push(evt);
+            })
+            .expect("watch_floating_auto_update_with_options(ancestor_resize=false) must succeed");
+
+        ctx.doc.dispatch_window_resize();
+        oxidase::frame::tick(Duration::from_millis(16));
+        assert!(
+            events_disabled.borrow().is_empty(),
+            "ancestor_resize=false must emit zero updates on window resize"
+        );
+    });
+}

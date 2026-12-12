@@ -769,3 +769,334 @@ fn test_fm_ox_3_virtual_element_hide_reference_hidden_and_escaped() {
         "context_element: Some(...) must still clip to enclosing scroll container on Platform<NodeId>"
     );
 }
+
+// W0-4a Assertion 1: RootBoundary::Rect(0, 0, 150, 140) inside a 1000x800 viewport clips
+// detect_overflow / Flip / Shift strictly against (0, 0, 150, 140) on BOTH Platform<NodeId, ()> and Platform<String, ()>.
+#[test]
+fn test_w0_4a_root_boundary_rect_clips_detect_overflow_flip_and_shift() {
+    use oxidase_floating_ui::detect_overflow::{DetectOverflowOptions, detect_overflow};
+    use oxidase_floating_ui::geometry::{Rect, Strategy};
+    use oxidase_floating_ui::types::{
+        Elements, MiddlewareData, MiddlewareState, Platform, RootBoundary,
+    };
+
+    let custom_root = Rect::new(0.0, 0.0, 150.0, 140.0);
+
+    // 1. Flip + detect_overflow case:
+    //    Reference (100, 100, 40, 30), Floating (60, 40) in 1000x800 viewport.
+    //    Bottom places floating at (90, 130, 60, 40) -> bottom = 170 -> overflows custom_root (140) by +30.
+    //    Flip flips Bottom -> Top at (90, 60).
+    let (doc_flip, ref_id_flip, float_id_flip) = setup_test_doc(
+        (1000, 800),
+        "position: absolute; left: 100px; top: 100px; width: 40px; height: 30px; display: block;",
+        "position: absolute; left: 0px; top: 0px; width: 60px; height: 40px; display: block;",
+    );
+    let platform_flip = NativeFloatingPlatform::from_base(doc_flip);
+    let ref_str = "ref".to_string();
+    let float_str = "float".to_string();
+
+    // Direct detect_overflow on Platform<NodeId, ()>
+    let node_rects = platform_flip
+        .get_element_rects_by_node_id(ref_id_flip, float_id_flip)
+        .expect("node rects");
+    let empty_data = MiddlewareData::default();
+    let node_overflow_custom = detect_overflow(
+        MiddlewareState {
+            x: 90.0,
+            y: 130.0,
+            initial_placement: Placement::Bottom,
+            placement: Placement::Bottom,
+            strategy: Strategy::Absolute,
+            middleware_data: &empty_data,
+            elements: Elements {
+                reference: ElementOrVirtual::Element(&ref_id_flip),
+                floating: &float_id_flip,
+            },
+            rects: &node_rects,
+            platform: &platform_flip as &dyn Platform<NodeId, ()>,
+        },
+        DetectOverflowOptions::default().root_boundary(RootBoundary::Rect(custom_root)),
+    );
+    assert!(
+        (node_overflow_custom.bottom - 30.0).abs() < 1e-3,
+        "Platform<NodeId> detect_overflow bottom expected +30.0, got {}",
+        node_overflow_custom.bottom
+    );
+
+    // Direct detect_overflow on Platform<String, ()>
+    let str_rects = platform_flip
+        .get_element_rects("ref", "float")
+        .expect("str rects");
+    let str_overflow_custom = detect_overflow(
+        MiddlewareState {
+            x: 90.0,
+            y: 130.0,
+            initial_placement: Placement::Bottom,
+            placement: Placement::Bottom,
+            strategy: Strategy::Absolute,
+            middleware_data: &empty_data,
+            elements: Elements {
+                reference: ElementOrVirtual::Element(&ref_str),
+                floating: &float_str,
+            },
+            rects: &str_rects,
+            platform: &platform_flip as &dyn Platform<String, ()>,
+        },
+        DetectOverflowOptions::default().root_boundary(RootBoundary::Rect(custom_root)),
+    );
+    assert!(
+        (str_overflow_custom.bottom - 30.0).abs() < 1e-3,
+        "Platform<String> detect_overflow bottom expected +30.0, got {}",
+        str_overflow_custom.bottom
+    );
+
+    // Flip on Platform<NodeId, ()>: stays Bottom against 1000x800 Viewport, flips to Top against Rect(0, 0, 150, 140)
+    let flip_node_vp = compute_position::<NodeId, ()>(
+        ElementOrVirtual::Element(&ref_id_flip),
+        &float_id_flip,
+        ComputePositionConfig::new(&platform_flip)
+            .placement(Placement::Bottom)
+            .middleware(vec![Box::new(Flip::new(FlipOptions::default()))]),
+    );
+    assert_eq!(flip_node_vp.placement, Placement::Bottom);
+
+    let flip_node_custom = compute_position::<NodeId, ()>(
+        ElementOrVirtual::Element(&ref_id_flip),
+        &float_id_flip,
+        ComputePositionConfig::new(&platform_flip)
+            .placement(Placement::Bottom)
+            .middleware(vec![Box::new(Flip::new(FlipOptions::default().detect_overflow(
+                DetectOverflowOptions::default().root_boundary(RootBoundary::Rect(custom_root)),
+            )))]),
+    );
+    assert_eq!(flip_node_custom.placement, Placement::Top);
+    assert_eq!(flip_node_custom.y, 60.0);
+
+    // Flip on Platform<String, ()>
+    let flip_str_custom = compute_position::<String, ()>(
+        ElementOrVirtual::Element(&ref_str),
+        &float_str,
+        ComputePositionConfig::new(&platform_flip)
+            .placement(Placement::Bottom)
+            .middleware(vec![Box::new(Flip::new(FlipOptions::default().detect_overflow(
+                DetectOverflowOptions::default().root_boundary(RootBoundary::Rect(custom_root)),
+            )))]),
+    );
+    assert_eq!(flip_str_custom.placement, Placement::Top);
+    assert_eq!(flip_str_custom.y, 60.0);
+
+    // 2. Shift case:
+    //    Reference (120, 40, 40, 20), Floating (60, 30) in 1000x800 viewport.
+    //    Bottom center x = 120 + (40 - 60)/2 = 110 -> right = 170 > 150 -> Shift clamps x = 90.0.
+    let (doc_shift, ref_id_shift, float_id_shift) = setup_test_doc(
+        (1000, 800),
+        "position: absolute; left: 120px; top: 40px; width: 40px; height: 20px; display: block;",
+        "position: absolute; left: 0px; top: 0px; width: 60px; height: 30px; display: block;",
+    );
+    let platform_shift = NativeFloatingPlatform::from_base(doc_shift);
+
+    let shift_node = compute_position::<NodeId, ()>(
+        ElementOrVirtual::Element(&ref_id_shift),
+        &float_id_shift,
+        ComputePositionConfig::new(&platform_shift)
+            .placement(Placement::Bottom)
+            .middleware(vec![Box::new(Shift::new(
+                ShiftOptions::default().detect_overflow(
+                    DetectOverflowOptions::default().root_boundary(RootBoundary::Rect(custom_root)),
+                ),
+            ))]),
+    );
+    assert_eq!(shift_node.placement, Placement::Bottom);
+    assert_eq!(shift_node.x, 90.0);
+
+    let shift_str = compute_position::<String, ()>(
+        ElementOrVirtual::Element(&ref_str),
+        &float_str,
+        ComputePositionConfig::new(&platform_shift)
+            .placement(Placement::Bottom)
+            .middleware(vec![Box::new(Shift::new(
+                ShiftOptions::default().detect_overflow(
+                    DetectOverflowOptions::default().root_boundary(RootBoundary::Rect(custom_root)),
+                ),
+            ))]),
+    );
+    assert_eq!(shift_str.placement, Placement::Bottom);
+    assert_eq!(shift_str.x, 90.0);
+}
+
+// W0-4a Assertions 2 & 3:
+// 1280x2000 document inside 800x600 viewport scrolled to (0.0, 250.0):
+// - Viewport & LayoutViewport return (0, 0, 800, 600), Document returns (0, -250, 1280, 2000).
+// - Floating element at y = 620 overflows Viewport (triggers Flip -> Top) and does NOT overflow Document (stays Bottom).
+// - DOCUMENT_ELEMENT_SENTINEL honors RootBoundary::Rect(...) and RootBoundary::Document.
+#[test]
+fn test_w0_4a_scrolled_document_root_boundary_vs_viewport_and_sentinel() {
+    use oxidase_floating_ui::detect_overflow::DetectOverflowOptions;
+    use oxidase_floating_ui::geometry::{Rect, Strategy};
+    use oxidase_floating_ui::platform::native::{get_document_rect, get_root_boundary_rect};
+    use oxidase_floating_ui::types::{Boundary, GetClippingRectArgs, Platform, RootBoundary};
+
+    let mut doc = BaseDocument::new(DocumentConfig::default());
+    {
+        let mut vp = doc.viewport_mut();
+        vp.window_size = (800, 600);
+        vp.hidpi_scale = 1.0;
+    }
+    let doc_root = doc.root_node().id;
+    let (ref_id, float_id) = {
+        let mut mutator = doc.mutate();
+        let html = mutator.create_element(
+            QualName::new(None, ns!(), local_name!("html")),
+            vec![Attribute {
+                name: QualName::new(None, ns!(), local_name!("style")),
+                value: "margin: 0; padding: 0; width: 1280px; height: 2000px; position: relative; display: block;"
+                    .into(),
+            }],
+        );
+        let body = mutator.create_element(
+            QualName::new(None, ns!(), local_name!("body")),
+            vec![Attribute {
+                name: QualName::new(None, ns!(), local_name!("style")),
+                value: "margin: 0; padding: 0; width: 1280px; height: 2000px; position: relative; display: block;"
+                    .into(),
+            }],
+        );
+        // Reference at doc top=830, height=40 -> scrolled by 250 => viewport y=580..620.
+        // Floating (height=40) under Placement::Bottom lands at y=620 (bottom=660 > 600 viewport, <= 1750 document).
+        let ref_el = mutator.create_element(
+            QualName::new(None, ns!(), local_name!("button")),
+            vec![
+                Attribute {
+                    name: QualName::new(None, ns!(), local_name!("id")),
+                    value: "ref".into(),
+                },
+                Attribute {
+                    name: QualName::new(None, ns!(), local_name!("style")),
+                    value: "position: absolute; left: 200px; top: 830px; width: 100px; height: 40px; display: block;"
+                        .into(),
+                },
+            ],
+        );
+        let float_el = mutator.create_element(
+            QualName::new(None, ns!(), local_name!("div")),
+            vec![
+                Attribute {
+                    name: QualName::new(None, ns!(), local_name!("id")),
+                    value: "float".into(),
+                },
+                Attribute {
+                    name: QualName::new(None, ns!(), local_name!("style")),
+                    value: "position: absolute; left: 0px; top: 0px; width: 80px; height: 40px; display: block;"
+                        .into(),
+                },
+            ],
+        );
+        mutator.append_children(body, &[ref_el, float_el]);
+        mutator.append_children(html, &[body]);
+        mutator.append_children(doc_root, &[html]);
+        (ref_el, float_el)
+    };
+    doc.resolve_at_time_origin();
+    doc.set_viewport_scroll(blitz_dom::Point { x: 0.0, y: 250.0 });
+
+    // Verify root boundary rects
+    assert_eq!(
+        get_root_boundary_rect(&doc, RootBoundary::Viewport),
+        Rect::new(0.0, 0.0, 800.0, 600.0)
+    );
+    assert_eq!(
+        get_root_boundary_rect(&doc, RootBoundary::LayoutViewport),
+        Rect::new(0.0, 0.0, 800.0, 600.0)
+    );
+    assert_eq!(
+        get_document_rect(&doc),
+        Rect::new(0.0, -250.0, 1280.0, 2000.0)
+    );
+    assert_eq!(
+        get_root_boundary_rect(&doc, RootBoundary::Document),
+        Rect::new(0.0, -250.0, 1280.0, 2000.0)
+    );
+
+    let platform = NativeFloatingPlatform::from_base(doc);
+    let ref_str = "ref".to_string();
+    let float_str = "float".to_string();
+
+    // Platform<NodeId, ()>: Viewport triggers Flip (Bottom -> Top at y=540); Document stays Bottom (y=620)
+    let node_vp = compute_position::<NodeId, ()>(
+        ElementOrVirtual::Element(&ref_id),
+        &float_id,
+        ComputePositionConfig::new(&platform)
+            .placement(Placement::Bottom)
+            .middleware(vec![Box::new(Flip::new(FlipOptions::default().detect_overflow(
+                DetectOverflowOptions::default().root_boundary(RootBoundary::Viewport),
+            )))]),
+    );
+    assert_eq!(node_vp.placement, Placement::Top);
+    assert_eq!(node_vp.y, 540.0);
+
+    let node_doc = compute_position::<NodeId, ()>(
+        ElementOrVirtual::Element(&ref_id),
+        &float_id,
+        ComputePositionConfig::new(&platform)
+            .placement(Placement::Bottom)
+            .middleware(vec![Box::new(Flip::new(FlipOptions::default().detect_overflow(
+                DetectOverflowOptions::default().root_boundary(RootBoundary::Document),
+            )))]),
+    );
+    assert_eq!(node_doc.placement, Placement::Bottom);
+    assert_eq!(node_doc.y, 620.0);
+
+    // Platform<String, ()>: Viewport triggers Flip (Bottom -> Top); Document stays Bottom (y=620)
+    let str_vp = compute_position::<String, ()>(
+        ElementOrVirtual::Element(&ref_str),
+        &float_str,
+        ComputePositionConfig::new(&platform)
+            .placement(Placement::Bottom)
+            .middleware(vec![Box::new(Flip::new(FlipOptions::default().detect_overflow(
+                DetectOverflowOptions::default().root_boundary(RootBoundary::Viewport),
+            )))]),
+    );
+    assert_eq!(str_vp.placement, Placement::Top);
+    assert_eq!(str_vp.y, 540.0);
+
+    let str_doc = compute_position::<String, ()>(
+        ElementOrVirtual::Element(&ref_str),
+        &float_str,
+        ComputePositionConfig::new(&platform)
+            .placement(Placement::Bottom)
+            .middleware(vec![Box::new(Flip::new(FlipOptions::default().detect_overflow(
+                DetectOverflowOptions::default().root_boundary(RootBoundary::Document),
+            )))]),
+    );
+    assert_eq!(str_doc.placement, Placement::Bottom);
+    assert_eq!(str_doc.y, 620.0);
+
+    // Verify DOCUMENT_ELEMENT_SENTINEL via Platform<String, ()>::get_document_element + get_clipping_rect
+    let sentinel = Platform::<String, ()>::get_document_element(&platform, &float_str)
+        .expect("get_document_element sentinel must exist");
+    let custom_rect = Rect::new(5.0, 10.0, 150.0, 140.0);
+    assert_eq!(
+        Platform::<String, ()>::get_clipping_rect(
+            &platform,
+            GetClippingRectArgs {
+                element: &sentinel,
+                boundary: Boundary::ClippingAncestors,
+                root_boundary: RootBoundary::Rect(custom_rect),
+                strategy: Strategy::Fixed,
+            },
+        ),
+        custom_rect
+    );
+    assert_eq!(
+        Platform::<String, ()>::get_clipping_rect(
+            &platform,
+            GetClippingRectArgs {
+                element: &sentinel,
+                boundary: Boundary::ClippingAncestors,
+                root_boundary: RootBoundary::Document,
+                strategy: Strategy::Fixed,
+            },
+        ),
+        Rect::new(0.0, -250.0, 1280.0, 2000.0)
+    );
+}

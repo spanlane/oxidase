@@ -6,8 +6,8 @@
 
 pub use crate::dom::{document, Document, MountedHandle};
 pub use crate::dom::element::{
-    Element as DomElement, FocusOptions, ScrollBehavior, ScrollIntoViewOptions,
-    ScrollLogicalPosition,
+    ComputedOverflow, Element as DomElement, FocusOptions, OverflowMode, ScrollBehavior,
+    ScrollIntoViewOptions, ScrollLogicalPosition,
 };
 pub use crate::error::{Error, HostError, Result};
 pub use crate::scroll::Scrollable;

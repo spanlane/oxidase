@@ -457,7 +457,7 @@ mod native_tests {
                     .blur_sync()
                     .expect("blur_sync must not panic or error under immutable borrow");
                 // Still focused while borrow is held
-                assert_eq!(held_ref.active_focus_node_id().is_some(), true);
+                assert!(held_ref.active_focus_node_id().is_some());
                 drop(held_ref);
             });
             poll_vdom_once(&mut dioxus_doc.vdom);

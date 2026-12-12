@@ -30,6 +30,74 @@ impl FocusOptions {
     }
 }
 
+/// Computed CSS `overflow-x` / `overflow-y` keyword value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum OverflowMode {
+    #[default]
+    Visible,
+    Hidden,
+    Clip,
+    Scroll,
+    Auto,
+    Overlay,
+}
+
+impl OverflowMode {
+    /// Parses a CSS computed overflow keyword (ASCII case-insensitive).
+    pub fn from_css_value(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "visible" => Some(Self::Visible),
+            "hidden" => Some(Self::Hidden),
+            "clip" => Some(Self::Clip),
+            "scroll" => Some(Self::Scroll),
+            "auto" => Some(Self::Auto),
+            "overlay" => Some(Self::Overlay),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` for user-scrollable overflow modes (`auto`, `scroll`, `overlay`).
+    ///
+    /// Strictly returns `false` for `visible`, `hidden`, and `clip`.
+    #[inline]
+    pub const fn is_scrollable(self) -> bool {
+        matches!(self, Self::Auto | Self::Scroll | Self::Overlay)
+    }
+
+    /// Returns `true` for any non-visible clipping or scrolling overflow mode.
+    #[inline]
+    pub const fn is_clipping(self) -> bool {
+        !matches!(self, Self::Visible)
+    }
+}
+
+/// Computed CSS overflow modes on both horizontal (`x`) and vertical (`y`) axes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct ComputedOverflow {
+    pub x: OverflowMode,
+    pub y: OverflowMode,
+}
+
+impl ComputedOverflow {
+    /// Returns `true` if the horizontal axis has a user-scrollable overflow mode.
+    #[inline]
+    pub const fn is_scrollable_x(self) -> bool {
+        self.x.is_scrollable()
+    }
+
+    /// Returns `true` if the vertical axis has a user-scrollable overflow mode.
+    #[inline]
+    pub const fn is_scrollable_y(self) -> bool {
+        self.y.is_scrollable()
+    }
+
+    /// Returns `true` if either axis has a user-scrollable overflow mode.
+    #[inline]
+    pub const fn is_scrollable(self) -> bool {
+        self.x.is_scrollable() || self.y.is_scrollable()
+    }
+}
+
 /// Handle representing a mounted element in Dioxus.
 pub type MountedHandle = Rc<dioxus::prelude::MountedData>;
 
@@ -211,6 +279,108 @@ impl Element {
                 #[cfg(target_arch = "wasm32")]
                 if let Some(el) = handle.downcast::<web_sys::Element>() {
                     return Self::from_web(el.clone()).computed_z_index();
+                }
+                let _ = handle;
+                None
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ElementTarget::Mock => None,
+        }
+    }
+
+    /// Returns the nearest ancestor DOM `Element` (skipping non-element nodes such as
+    /// document roots or shadow roots), or `None` at the root element or when detached/mocked.
+    pub fn parent_element(&self) -> Option<Self> {
+        match &self.target {
+            #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+            ElementTarget::Native { doc, node_id } => {
+                let base = doc.try_borrow().ok()?;
+                let mut cur = base.get_node(*node_id)?.parent;
+                while let Some(pid) = cur {
+                    let parent_node = base.get_node(pid)?;
+                    if parent_node.element_data().is_some() {
+                        drop(base);
+                        return Some(Self::from_native(doc.clone(), pid));
+                    }
+                    cur = parent_node.parent;
+                }
+                None
+            }
+            #[cfg(target_arch = "wasm32")]
+            ElementTarget::Web(el) => el.parent_element().map(Self::from_web),
+            ElementTarget::Mounted(handle) => {
+                #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+                if let Some(nh) = handle.downcast::<dioxus_native::NodeHandle>() {
+                    return Self::from_native(nh.base_document(), nh.node_id()).parent_element();
+                }
+                #[cfg(target_arch = "wasm32")]
+                if let Some(el) = handle.downcast::<web_sys::Element>() {
+                    return Self::from_web(el.clone()).parent_element();
+                }
+                let _ = handle;
+                None
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ElementTarget::Mock => None,
+        }
+    }
+
+    /// Returns the computed CSS `overflow-x` and `overflow-y` modes for this element,
+    /// or `None` when detached, unavailable, or backed by `ElementTarget::Mock`.
+    pub fn computed_overflow(&self) -> Option<ComputedOverflow> {
+        match &self.target {
+            #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+            ElementTarget::Native { doc, node_id } => {
+                use blitz_dom::CopyStyleGetters;
+
+                let base = doc.try_borrow().ok()?;
+                let node = base.get_node(*node_id)?;
+                if let Some(styles) = node.primary_styles() {
+                    let x = OverflowMode::from_css_value(&format!(
+                        "{:?}",
+                        styles.clone_overflow_x()
+                    ))?;
+                    let y = OverflowMode::from_css_value(&format!(
+                        "{:?}",
+                        styles.clone_overflow_y()
+                    ))?;
+                    return Some(ComputedOverflow { x, y });
+                }
+                let ox = base.resolved_style_value(*node_id, "overflow-x");
+                let oy = base.resolved_style_value(*node_id, "overflow-y");
+                let x = OverflowMode::from_css_value(&ox)?;
+                let y = OverflowMode::from_css_value(&oy)?;
+                Some(ComputedOverflow { x, y })
+            }
+            #[cfg(target_arch = "wasm32")]
+            ElementTarget::Web(el) => {
+                let style = web_sys::window()?.get_computed_style(el).ok().flatten()?;
+                let ox_raw = style.get_property_value("overflow-x").unwrap_or_default();
+                let oy_raw = style.get_property_value("overflow-y").unwrap_or_default();
+                let mut x = OverflowMode::from_css_value(&ox_raw);
+                let mut y = OverflowMode::from_css_value(&oy_raw);
+                if x.is_none() || y.is_none() {
+                    let shorthand = style.get_property_value("overflow").unwrap_or_default();
+                    let mut parts = shorthand.split_whitespace();
+                    let first = parts.next().and_then(OverflowMode::from_css_value);
+                    let second = parts.next().and_then(OverflowMode::from_css_value).or(first);
+                    if x.is_none() {
+                        x = first;
+                    }
+                    if y.is_none() {
+                        y = second;
+                    }
+                }
+                Some(ComputedOverflow { x: x?, y: y? })
+            }
+            ElementTarget::Mounted(handle) => {
+                #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+                if let Some(nh) = handle.downcast::<dioxus_native::NodeHandle>() {
+                    return Self::from_native(nh.base_document(), nh.node_id()).computed_overflow();
+                }
+                #[cfg(target_arch = "wasm32")]
+                if let Some(el) = handle.downcast::<web_sys::Element>() {
+                    return Self::from_web(el.clone()).computed_overflow();
                 }
                 let _ = handle;
                 None
@@ -588,7 +758,7 @@ impl Element {
                 let base = doc.try_borrow().ok()?;
                 let node = base.get_node(*node_id)?;
                 node.element_data()
-                    .map(|el| (&*el.name.local).to_ascii_lowercase())
+                    .map(|el| str::to_ascii_lowercase(&el.name.local))
             }
             #[cfg(target_arch = "wasm32")]
             ElementTarget::Web(el) => Some(el.tag_name().to_ascii_lowercase()),
@@ -649,7 +819,7 @@ impl Element {
                 while let Some(nid) = cur {
                     let node = base.get_node(nid)?;
                     if let Some(el) = node.element_data()
-                        && (&*el.name.local).eq_ignore_ascii_case(tag)
+                        && str::eq_ignore_ascii_case(&el.name.local, tag)
                     {
                         drop(base);
                         return Some(Self::from_native(doc.clone(), nid));
@@ -1650,13 +1820,13 @@ pub fn pointer_event_target(evt: &dioxus::prelude::PointerData) -> Option<Elemen
         }
         let node = target.dyn_into::<web_sys::Node>().ok()?;
         let parent_el = node.parent_element()?;
-        return Some(Element::from_web(parent_el));
+        Some(Element::from_web(parent_el))
     }
     #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
     {
         let native_event = evt.downcast::<dioxus_native::NativePointerData>()?;
         let nh = native_event.target_node_handle()?;
-        return Some(Element::from_native(nh.base_document(), nh.node_id()));
+        Some(Element::from_native(nh.base_document(), nh.node_id()))
     }
     #[cfg(all(not(target_arch = "wasm32"), not(feature = "native")))]
     {
@@ -1688,13 +1858,13 @@ pub fn mouse_event_target(evt: &dioxus::prelude::MouseData) -> Option<Element> {
         }
         let node = target.dyn_into::<web_sys::Node>().ok()?;
         let parent_el = node.parent_element()?;
-        return Some(Element::from_web(parent_el));
+        Some(Element::from_web(parent_el))
     }
     #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
     {
         let native_event = evt.downcast::<dioxus_native::NativePointerData>()?;
         let nh = native_event.target_node_handle()?;
-        return Some(Element::from_native(nh.base_document(), nh.node_id()));
+        Some(Element::from_native(nh.base_document(), nh.node_id()))
     }
     #[cfg(all(not(target_arch = "wasm32"), not(feature = "native")))]
     {
@@ -1792,7 +1962,7 @@ pub fn mouse_event_detail(evt: &dioxus::prelude::MouseData) -> i32 {
         let x = pe.page_x() as f64;
         let y = pe.page_y() as f64;
         let now = std::time::Instant::now();
-        return CLICK_TRACKER.with(|cell| cell.borrow_mut().record_primary_press(now, x, y));
+        CLICK_TRACKER.with(|cell| cell.borrow_mut().record_primary_press(now, x, y))
     }
     #[cfg(all(not(target_arch = "wasm32"), not(feature = "native")))]
     {

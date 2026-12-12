@@ -430,6 +430,14 @@ impl Document {
         self.element_by_id(element_id)?.computed_z_index()
     }
 
+    /// Looks up `element_id` in this document and returns its computed CSS `overflow-x`/`overflow-y` modes.
+    pub fn computed_overflow_by_id(
+        &self,
+        element_id: &str,
+    ) -> Option<crate::dom::element::ComputedOverflow> {
+        self.element_by_id(element_id)?.computed_overflow()
+    }
+
     /// Checks whether any anchor element is occluded or outside viewport bounds.
     pub fn is_reference_hidden(&self, anchor_ids: &[&str]) -> bool {
         let vp = self.viewport();
@@ -471,6 +479,24 @@ impl Document {
 
     /// Host API parity setter for document visibility (browser owns `document.hidden` on Web).
     pub fn set_document_hidden(&self, _hidden: bool) {}
+
+    /// Host API parity hook for window blur (browser owns `window` `"blur"` on Web).
+    pub fn dispatch_window_blur(&self) {}
+
+    /// Host API parity hook for window focus (browser owns `window` `"focus"` on Web).
+    pub fn dispatch_window_focus(&self) {}
+
+    /// Host API parity hook for window resize (browser owns `window` `"resize"` on Web).
+    pub fn dispatch_window_resize(&self) {}
+
+    /// Host API parity hook for touchmove dispatch (browser owns `"touchmove"` on Web).
+    pub fn dispatch_touch_move(
+        &self,
+        _target_id: Option<&str>,
+        _event: crate::dom::observer::TouchMoveEvent,
+    ) -> bool {
+        false
+    }
 
     /// Returns whether any CSS animations are currently active. Always false on web FFI.
     #[inline]
@@ -1750,6 +1776,79 @@ pub(crate) fn observe_pointer_up(
     ))
 }
 
+pub(crate) fn observe_touch_move_non_passive(
+    target_id: Option<&str>,
+    callback: Box<dyn FnMut(crate::dom::observer::TouchMoveEvent) -> bool + 'static>,
+) -> crate::error::Result<crate::watcher_guard::WatcherGuard> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+
+    let sub_id = crate::internal::next_subscription_id();
+    let win =
+        web_sys::window().ok_or_else(|| crate::error::Error::Unsupported("No window".into()))?;
+    let doc = win
+        .document()
+        .ok_or_else(|| crate::error::Error::Unsupported("No document".into()))?;
+
+    let (target, capture): (web_sys::EventTarget, bool) = match target_id {
+        None => (web_sys::EventTarget::from(doc), true),
+        Some(id) => {
+            let el = doc
+                .get_element_by_id(id)
+                .ok_or_else(|| crate::error::Error::ElementNotFound(id.to_string()))?;
+            (el.into(), false)
+        }
+    };
+
+    let cb_cell = std::rc::Rc::new(std::cell::RefCell::new(callback));
+    let handler = Closure::<dyn Fn(web_sys::TouchEvent)>::new(move |event: web_sys::TouchEvent| {
+        let touches = event.touches();
+        let touch_count = touches.length();
+        let primary = touches
+            .item(0)
+            .or_else(|| event.changed_touches().item(0));
+        let Some(touch) = primary else {
+            return;
+        };
+        let payload = crate::dom::observer::TouchMoveEvent {
+            client_x: f64::from(touch.client_x()),
+            client_y: f64::from(touch.client_y()),
+            touch_count,
+            identifier: touch.identifier(),
+            cancelable: event.cancelable(),
+        };
+        if let Ok(mut cb) = cb_cell.try_borrow_mut()
+            && cb(payload)
+            && event.cancelable()
+        {
+            event.prevent_default();
+        }
+    });
+
+    let opts = web_sys::AddEventListenerOptions::new();
+    opts.set_passive(false);
+    opts.set_capture(capture);
+
+    let _ = target.add_event_listener_with_callback_and_add_event_listener_options(
+        "touchmove",
+        handler.as_ref().unchecked_ref(),
+        &opts,
+    );
+
+    Ok(crate::watcher_guard::WatcherGuard::with_cleanup(
+        "web_touch_move_non_passive_observer",
+        sub_id,
+        None,
+        move || {
+            let _ = target.remove_event_listener_with_callback_and_bool(
+                "touchmove",
+                handler.as_ref().unchecked_ref(),
+                capture,
+            );
+        },
+    ))
+}
+
 pub(crate) fn observe_window_blur(
     callback: Box<dyn FnMut() + 'static>,
 ) -> crate::error::Result<crate::watcher_guard::WatcherGuard> {
@@ -1777,6 +1876,75 @@ pub(crate) fn observe_window_blur(
         move || {
             let _ = win_target
                 .remove_event_listener_with_callback("blur", handler.as_ref().unchecked_ref());
+        },
+    ))
+}
+
+pub(crate) fn observe_window_focus(
+    callback: Box<dyn FnMut() + 'static>,
+) -> crate::error::Result<crate::watcher_guard::WatcherGuard> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+
+    let sub_id = crate::internal::next_subscription_id();
+    let win =
+        web_sys::window().ok_or_else(|| crate::error::Error::Unsupported("No window".into()))?;
+
+    let cb_cell = std::rc::Rc::new(std::cell::RefCell::new(callback));
+    let handler = Closure::<dyn Fn(web_sys::Event)>::new(move |_event: web_sys::Event| {
+        if let Ok(mut cb) = cb_cell.try_borrow_mut() {
+            cb();
+        }
+    });
+
+    let win_target: web_sys::EventTarget = win.into();
+    let _ = win_target.add_event_listener_with_callback("focus", handler.as_ref().unchecked_ref());
+
+    Ok(crate::watcher_guard::WatcherGuard::with_cleanup(
+        "web_window_focus_observer",
+        sub_id,
+        None,
+        move || {
+            let _ = win_target
+                .remove_event_listener_with_callback("focus", handler.as_ref().unchecked_ref());
+        },
+    ))
+}
+
+pub(crate) fn observe_window_resize(
+    callback: Box<dyn FnMut() + 'static>,
+) -> crate::error::Result<crate::watcher_guard::WatcherGuard> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+
+    let sub_id = crate::internal::next_subscription_id();
+    let win =
+        web_sys::window().ok_or_else(|| crate::error::Error::Unsupported("No window".into()))?;
+
+    let cb_cell = std::rc::Rc::new(std::cell::RefCell::new(callback));
+    let handler = Closure::<dyn Fn(web_sys::Event)>::new(move |_event: web_sys::Event| {
+        if let Ok(mut cb) = cb_cell.try_borrow_mut() {
+            cb();
+        }
+    });
+
+    let opts = web_sys::AddEventListenerOptions::new();
+    opts.set_passive(true);
+
+    let win_target: web_sys::EventTarget = win.into();
+    let _ = win_target.add_event_listener_with_callback_and_add_event_listener_options(
+        "resize",
+        handler.as_ref().unchecked_ref(),
+        &opts,
+    );
+
+    Ok(crate::watcher_guard::WatcherGuard::with_cleanup(
+        "web_window_resize_observer",
+        sub_id,
+        None,
+        move || {
+            let _ = win_target
+                .remove_event_listener_with_callback("resize", handler.as_ref().unchecked_ref());
         },
     ))
 }

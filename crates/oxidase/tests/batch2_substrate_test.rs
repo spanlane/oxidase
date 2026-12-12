@@ -1,8 +1,118 @@
-use oxidase::dom::observer::observe_window_blur as observer_observe_window_blur;
+use oxidase::dom::observer::{
+    observe_window_blur as observer_observe_window_blur,
+    observe_window_focus as observer_observe_window_focus,
+    observe_window_resize as observer_observe_window_resize,
+};
 #[cfg(not(feature = "native"))]
 use oxidase::dom::{Element, Rect};
-use oxidase::dom::{Document, observe_window_blur};
+use oxidase::dom::{Document, observe_window_blur, observe_window_focus, observe_window_resize};
 use oxidase::time::local_today_ymd;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn run_window_blur_focus_parity_assertions(doc: &Document) {
+    // 1. Symmetric blur/focus log with zero registry cross-talk
+    let log = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let blur_log = log.clone();
+    let blur_guard = observer_observe_window_blur(move || {
+        blur_log.borrow_mut().push("blur");
+    })
+    .expect("observe_window_blur must succeed");
+    let focus_log = log.clone();
+    let focus_guard = observer_observe_window_focus(move || {
+        focus_log.borrow_mut().push("focus");
+    })
+    .expect("observe_window_focus must succeed");
+
+    doc.dispatch_window_blur();
+    doc.dispatch_window_focus();
+    doc.dispatch_window_blur();
+    doc.dispatch_window_focus();
+    assert_eq!(*log.borrow(), vec!["blur", "focus", "blur", "focus"]);
+    drop(blur_guard);
+    drop(focus_guard);
+
+    // 2. Double-subscribe selective teardown
+    let c1 = Rc::new(RefCell::new(0usize));
+    let c2 = Rc::new(RefCell::new(0usize));
+    let c1_clone = c1.clone();
+    let c2_clone = c2.clone();
+    let g1 = observe_window_focus(move || {
+        *c1_clone.borrow_mut() += 1;
+    })
+    .expect("g1 observe_window_focus must succeed");
+    let g2 = observer_observe_window_focus(move || {
+        *c2_clone.borrow_mut() += 1;
+    })
+    .expect("g2 observe_window_focus must succeed");
+
+    doc.dispatch_window_focus();
+    assert_eq!((*c1.borrow(), *c2.borrow()), (1, 1));
+
+    drop(g1);
+    doc.dispatch_window_focus();
+    assert_eq!((*c1.borrow(), *c2.borrow()), (1, 2));
+
+    drop(g2);
+    doc.dispatch_window_focus();
+    assert_eq!((*c1.borrow(), *c2.borrow()), (1, 2));
+
+    // 3. Re-entrancy: dropping another guard + invoking dispatch_window_focus / Document::current() inside callback
+    let victim_guard = Rc::new(RefCell::new(Some(
+        observe_window_focus(|| {}).expect("victim focus observer must succeed"),
+    )));
+    let victim_for_cb = victim_guard.clone();
+    let reentrant_depth = Rc::new(RefCell::new(0usize));
+    let depth_for_cb = reentrant_depth.clone();
+    let doc_for_cb = doc.clone();
+    let primary_guard = observe_window_focus(move || {
+        let _ = Document::current();
+        victim_for_cb.borrow_mut().take();
+        let mut depth = depth_for_cb.borrow_mut();
+        *depth += 1;
+        if *depth == 1 {
+            drop(depth);
+            doc_for_cb.dispatch_window_focus();
+        }
+    })
+    .expect("reentrant observe_window_focus must succeed");
+
+    doc.dispatch_window_focus();
+    assert!(
+        victim_guard.borrow().is_none(),
+        "victim guard must have been dropped safely inside callback"
+    );
+    assert_eq!(
+        *reentrant_depth.borrow(),
+        1,
+        "reentrant try_borrow_mut skips self-reentry without panicking"
+    );
+    drop(primary_guard);
+
+    // 4. W0-4b window resize observer parity + guard teardown
+    let resize_count = Rc::new(RefCell::new(0usize));
+    let r1 = resize_count.clone();
+    let rg1 = observe_window_resize(move || {
+        *r1.borrow_mut() += 1;
+    })
+    .expect("observe_window_resize must succeed");
+    let r2 = resize_count.clone();
+    let rg2 = observer_observe_window_resize(move || {
+        *r2.borrow_mut() += 10;
+    })
+    .expect("dom::observer::observe_window_resize must succeed");
+
+    doc.dispatch_window_resize();
+    assert_eq!(*resize_count.borrow(), 11);
+
+    drop(rg1);
+    doc.dispatch_window_resize();
+    assert_eq!(*resize_count.borrow(), 21);
+
+    drop(rg2);
+    doc.dispatch_window_resize();
+    assert_eq!(*resize_count.borrow(), 21);
+}
 
 #[test]
 fn test_local_today_ymd_returns_valid_calendar_date() {
@@ -15,7 +125,7 @@ fn test_local_today_ymd_returns_valid_calendar_date() {
 #[cfg(not(feature = "native"))]
 #[test]
 fn test_mock_batch2_substrate_apis() {
-    let _doc = Document::mock();
+    let doc = Document::mock();
 
     let el = Element::mock();
     let rect: Option<Rect> = el.offset_rect();
@@ -25,6 +135,8 @@ fn test_mock_batch2_substrate_apis() {
     drop(guard);
     let guard2 = observer_observe_window_blur(|| {}).expect("re-export must succeed");
     drop(guard2);
+
+    run_window_blur_focus_parity_assertions(&doc);
 }
 
 #[cfg(feature = "native")]
@@ -32,8 +144,6 @@ mod native_tests {
     use super::*;
     use blitz_dom::{Attribute, BaseDocument, DocumentConfig, LocalName, QualName, ns};
     use oxidase::dom::Rect;
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     fn qname(tag: &'static str) -> QualName {
         QualName::new(None, ns!(html), LocalName::from(tag))
@@ -134,5 +244,14 @@ mod native_tests {
             2,
             "Dropped observe_window_blur guard must remove observer"
         );
+    }
+
+    #[test]
+    fn test_native_observe_window_focus_symmetry_and_reentrancy() {
+        let base_doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig::default())));
+        let doc = Document::from_base(base_doc);
+        Document::with_current(doc.clone(), || {
+            run_window_blur_focus_parity_assertions(&doc);
+        });
     }
 }

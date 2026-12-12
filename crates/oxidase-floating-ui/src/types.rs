@@ -190,6 +190,17 @@ pub trait FloatingPlatform: Debug {
     /// Computes the visible clipping boundary rect for an element constrained by boundary rules.
     fn get_clipping_rect(&self, element_id: &str, boundary: Boundary<String>) -> crate::Result<Rect>;
 
+    /// Computes the visible clipping boundary rect constrained by both `boundary` and `root_boundary`.
+    fn get_clipping_rect_with_root_boundary(
+        &self,
+        element_id: &str,
+        boundary: Boundary<String>,
+        root_boundary: RootBoundary,
+    ) -> crate::Result<Rect> {
+        let _ = root_boundary;
+        self.get_clipping_rect(element_id, boundary)
+    }
+
     /// Returns the layout dimensions (width, height) of an element.
     fn get_dimensions(&self, element_id: &str) -> crate::Result<Dimensions>;
 

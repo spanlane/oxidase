@@ -20,6 +20,7 @@ thiserror = { workspace = true }
 web-sys = { version = "0.3", features = [
     "Document",
     "Window",
+    "VisualViewport",
     "Element",
     "HtmlElement",
     "DomRect",
