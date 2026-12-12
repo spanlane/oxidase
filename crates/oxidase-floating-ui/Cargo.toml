@@ -37,7 +37,7 @@ name = "platform_placement_test"
 required-features = ["native"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-blitz-dom = { version = "0.3.0-beta.7", optional = true }
+blitz-dom = { version = ">=0.3.0-beta.6, <=0.3.0-beta.7", optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
