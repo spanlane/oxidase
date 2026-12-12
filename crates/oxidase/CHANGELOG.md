@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.13](https://github.com/spanlane/oxidase/compare/oxidase-v0.4.11...oxidase-v0.4.13) - 2026-12-12
+
+### Added
+
+- *(oxidase)* migrate native animation observers onto upstream blitz 0b16c296e APIs
+- *(oxidase)* migrate native measurement probes from resolve_layout_for_measurement to resolve_at_frame_time (#1831, #1866)
+
+### Fixed
+
+- *(oxidase)* relax optional blitz-* range to >=0.3.0-beta.6, <=0.3.0-beta.7 and untrack Cargo.lock
+- *(oxidase)* advance observer frame_epoch in manual frame::tick
+- *(oxidase)* guard native/web presence completion against active replacements, multi-motion, pseudo-elements, and stale events
+
+### Other
+
+- release v0.4.12
+- *(oxidase)* bump blitz deps to 0.3.0-beta.7 and pin spanlane-main-v0.3.14 + stylo dogfood.1
+- *(oxidase)* align measure_without_animation test with resolve_layout_for_measurement
+- *(native)* use BaseDocument::resolve_layout_for_measurement for layout probes
+- migrate metadata, blitz patches, and workflows from techton to spanlane
+- *(readme)* align unified Web/Blitz runtime positioning and remove internal oxidase-native-runner
+
 ## [0.4.12](https://github.com/spanlane/oxidase/compare/oxidase-v0.4.11...oxidase-v0.4.12) - 2026-12-11
 
 ### Added
