@@ -1694,4 +1694,215 @@ mod tests {
             );
         });
     }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+    #[test]
+    fn test_native_measure_without_style_properties_restores_and_no_observers() {
+        use crate::dom::observer::{observe_element_resize, observe_transition_lifecycle};
+        use blitz_dom::{
+            Attribute, BaseDocument, DocumentConfig, QualName, UserAgentStylesheet, local_name, ns,
+        };
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let base_doc = Rc::new(RefCell::new(BaseDocument::new(DocumentConfig::default())));
+        {
+            let mut base = base_doc.borrow_mut();
+            {
+                let mut vp = base.viewport_mut();
+                vp.window_size = (1000, 800);
+                vp.hidpi_scale = 1.0;
+            }
+            base.add_user_agent_stylesheet(UserAgentStylesheet::parse(
+                r#"
+                #pos {
+                    position: fixed;
+                    left: 0px;
+                    top: 0px;
+                    width: var(--pos-w);
+                    height: var(--pos-h);
+                    display: block;
+                    transition: width 0.2s linear, height 0.2s linear;
+                }
+                #popup {
+                    width: var(--pop-w);
+                    height: var(--pop-h);
+                    display: block;
+                    transition: width 0.2s linear, height 0.2s linear;
+                }
+                #content {
+                    height: 100%;
+                    width: auto;
+                    display: block;
+                }
+                #inner {
+                    width: 200px;
+                    height: 120px;
+                    display: block;
+                }
+                "#,
+            ));
+
+            let root_id = base.root_node().id;
+            let mut mutator = base.mutate();
+            let pos = mutator.create_element(
+                QualName::new(None, ns!(html), local_name!("div")),
+                vec![
+                    Attribute {
+                        name: QualName::new(None, ns!(), local_name!("id")),
+                        value: "pos".to_string(),
+                    },
+                    Attribute {
+                        name: QualName::new(None, ns!(), local_name!("style")),
+                        value: "--pos-w: 590px; --pos-h: 266px;".to_string(),
+                    },
+                ],
+            );
+            let popup = mutator.create_element(
+                QualName::new(None, ns!(html), local_name!("div")),
+                vec![
+                    Attribute {
+                        name: QualName::new(None, ns!(), local_name!("id")),
+                        value: "popup".to_string(),
+                    },
+                    Attribute {
+                        name: QualName::new(None, ns!(), local_name!("style")),
+                        value: "--pop-w: 590px; --pop-h: 266px;".to_string(),
+                    },
+                ],
+            );
+            let content = mutator.create_element(
+                QualName::new(None, ns!(html), local_name!("div")),
+                vec![Attribute {
+                    name: QualName::new(None, ns!(), local_name!("id")),
+                    value: "content".to_string(),
+                }],
+            );
+            let inner = mutator.create_element(
+                QualName::new(None, ns!(html), local_name!("div")),
+                vec![Attribute {
+                    name: QualName::new(None, ns!(), local_name!("id")),
+                    value: "inner".to_string(),
+                }],
+            );
+            mutator.append_children(content, &[inner]);
+            mutator.append_children(popup, &[content]);
+            mutator.append_children(pos, &[popup]);
+            mutator.append_children(root_id, &[pos]);
+        }
+
+        let native_doc = Document::from_base(base_doc.clone());
+        Document::with_current(native_doc.clone(), || {
+            native_doc.resolve(0.0);
+
+            // Baseline geometry must reflect the constrained custom properties (590x266).
+            let baseline_pos = native_doc
+                .measure_unscaled_rect("pos")
+                .expect("pos baseline rect");
+            let baseline_popup = native_doc
+                .measure_unscaled_rect("popup")
+                .expect("popup baseline rect");
+            assert!((baseline_pos.width - 590.0).abs() < 1.0);
+            assert!((baseline_pos.height - 266.0).abs() < 1.0);
+            assert!((baseline_popup.width - 590.0).abs() < 1.0);
+            assert!((baseline_popup.height - 266.0).abs() < 1.0);
+
+            let transition_events = Rc::new(RefCell::new(Vec::new()));
+            let te_clone = transition_events.clone();
+            let _trans_guard = observe_transition_lifecycle("popup", move |ev| {
+                te_clone.borrow_mut().push(ev);
+            })
+            .expect("observe_transition_lifecycle must succeed");
+
+            let resize_count = Rc::new(RefCell::new(0usize));
+            let rc_clone = resize_count.clone();
+            let _resize_guard = observe_element_resize("popup", move |_entry| {
+                *rc_clone.borrow_mut() += 1;
+            })
+            .expect("observe_element_resize must succeed");
+
+            // Pump once to establish resize observer baseline, then reset counter.
+            native_doc.pump_hosted_observers();
+            *resize_count.borrow_mut() = 0;
+
+            let measured = native_doc
+                .measure_without_style_properties(
+                    "popup",
+                    &[("pos", &["--pos-w", "--pos-h"]), ("popup", &["--pop-w", "--pop-h"])],
+                )
+                .expect("measure_without_style_properties must return Some");
+
+            assert!(
+                (measured.0 - 200.0).abs() < 1.0 && (measured.1 - 120.0).abs() < 1.0,
+                "Expected natural content size ~(200, 120), got {:?}",
+                measured
+            );
+
+            // Immediately after measurement: 0 observer notifications, 0 pending transition/animation DOM events.
+            assert!(
+                transition_events.borrow().is_empty(),
+                "Expected 0 transition observer events during measurement, got {:?}",
+                *transition_events.borrow()
+            );
+            assert!(
+                peek_test_pending_events(&mut base_doc.borrow_mut()).is_empty(),
+                "Expected 0 pending Blitz DOM transition/animation events during measurement"
+            );
+            assert_eq!(
+                *resize_count.borrow(),
+                0,
+                "Expected 0 resize observer notifications during measurement"
+            );
+
+            // Original inline style attributes and restored layout must remain intact.
+            let pos_el = native_doc.element_by_id("pos").expect("pos must exist");
+            let popup_el = native_doc.element_by_id("popup").expect("popup must exist");
+            assert_eq!(
+                pos_el.get_attribute("style").as_deref(),
+                Some("--pos-w: 590px; --pos-h: 266px;")
+            );
+            assert_eq!(
+                popup_el.get_attribute("style").as_deref(),
+                Some("--pop-w: 590px; --pop-h: 266px;")
+            );
+
+            // Advance subsequent frames and pump observers: restored sizes must stay 590x266,
+            // no animations/transitions must start, 0 transition/animation DOM events must queue,
+            // and 0 resize observer notifications must fire.
+            native_doc.resolve(0.05);
+            native_doc.resolve(0.25);
+            native_doc.pump_hosted_observers();
+
+            let restored_pos = native_doc
+                .measure_unscaled_rect("pos")
+                .expect("pos restored rect");
+            let restored_popup = native_doc
+                .measure_unscaled_rect("popup")
+                .expect("popup restored rect");
+            assert!((restored_pos.width - 590.0).abs() < 1.0);
+            assert!((restored_pos.height - 266.0).abs() < 1.0);
+            assert!((restored_popup.width - 590.0).abs() < 1.0);
+            assert!((restored_popup.height - 266.0).abs() < 1.0);
+
+            assert!(!native_doc.is_element_animating("pos"));
+            assert!(!native_doc.is_element_animating("popup"));
+            assert!(
+                peek_test_pending_events(&mut base_doc.borrow_mut()).is_empty(),
+                "Expected 0 Blitz transition/animation DOM events across subsequent frames"
+            );
+            assert!(
+                transition_events.borrow().iter().all(|ev| matches!(
+                    ev,
+                    crate::dom::observer::TransitionLifecycleEvent::NoAnimation
+                )),
+                "Expected zero transition/animation lifecycle events (only NoAnimation fallback if resolved), got {:?}",
+                *transition_events.borrow()
+            );
+            assert_eq!(
+                *resize_count.borrow(),
+                0,
+                "Expected 0 resize observer notifications"
+            );
+        });
+    }
 }

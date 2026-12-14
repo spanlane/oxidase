@@ -83,6 +83,15 @@ impl Document {
         None
     }
 
+    /// Measures unscaled border-box dimensions after temporarily removing inline CSS properties in mock backend.
+    pub fn measure_without_style_properties(
+        &self,
+        _target_id: &str,
+        _clear_props: &[(&str, &[&str])],
+    ) -> Option<(f64, f64)> {
+        None
+    }
+
     /// Returns `true` when the element currently has a running or pending CSS animation or transition.
     pub fn is_element_animating(&self, _element_id: &str) -> bool {
         false

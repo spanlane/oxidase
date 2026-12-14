@@ -1021,12 +1021,40 @@ fn test_w0_4a_scrolled_document_root_boundary_vs_viewport_and_sentinel() {
     let ref_str = "ref".to_string();
     let float_str = "float".to_string();
 
-    // Platform<NodeId, ()>: Viewport triggers Flip (Bottom -> Top at y=540); Document stays Bottom (y=620)
+    // Platform<NodeId, ()> Strategy::Absolute (default): coords are document/offsetParent-relative
+    // (doc ref top=830, height=40), while Flip compares viewport-relative rects (scroll_y=250):
+    // Viewport triggers Flip (Bottom -> Top at y=790); Document stays Bottom (y=870).
+    let node_vp_abs = compute_position::<NodeId, ()>(
+        ElementOrVirtual::Element(&ref_id),
+        &float_id,
+        ComputePositionConfig::new(&platform)
+            .placement(Placement::Bottom)
+            .middleware(vec![Box::new(Flip::new(FlipOptions::default().detect_overflow(
+                DetectOverflowOptions::default().root_boundary(RootBoundary::Viewport),
+            )))]),
+    );
+    assert_eq!(node_vp_abs.placement, Placement::Top);
+    assert_eq!(node_vp_abs.y, 790.0);
+
+    let node_doc_abs = compute_position::<NodeId, ()>(
+        ElementOrVirtual::Element(&ref_id),
+        &float_id,
+        ComputePositionConfig::new(&platform)
+            .placement(Placement::Bottom)
+            .middleware(vec![Box::new(Flip::new(FlipOptions::default().detect_overflow(
+                DetectOverflowOptions::default().root_boundary(RootBoundary::Document),
+            )))]),
+    );
+    assert_eq!(node_doc_abs.placement, Placement::Bottom);
+    assert_eq!(node_doc_abs.y, 870.0);
+
+    // Platform<NodeId, ()> Strategy::Fixed: coords are viewport-relative (y=540 / y=620)
     let node_vp = compute_position::<NodeId, ()>(
         ElementOrVirtual::Element(&ref_id),
         &float_id,
         ComputePositionConfig::new(&platform)
             .placement(Placement::Bottom)
+            .strategy(Strategy::Fixed)
             .middleware(vec![Box::new(Flip::new(FlipOptions::default().detect_overflow(
                 DetectOverflowOptions::default().root_boundary(RootBoundary::Viewport),
             )))]),
@@ -1039,6 +1067,7 @@ fn test_w0_4a_scrolled_document_root_boundary_vs_viewport_and_sentinel() {
         &float_id,
         ComputePositionConfig::new(&platform)
             .placement(Placement::Bottom)
+            .strategy(Strategy::Fixed)
             .middleware(vec![Box::new(Flip::new(FlipOptions::default().detect_overflow(
                 DetectOverflowOptions::default().root_boundary(RootBoundary::Document),
             )))]),
@@ -1046,12 +1075,38 @@ fn test_w0_4a_scrolled_document_root_boundary_vs_viewport_and_sentinel() {
     assert_eq!(node_doc.placement, Placement::Bottom);
     assert_eq!(node_doc.y, 620.0);
 
-    // Platform<String, ()>: Viewport triggers Flip (Bottom -> Top); Document stays Bottom (y=620)
+    // Platform<String, ()> Strategy::Absolute (default): Viewport flips to Top (y=790); Document stays Bottom (y=870)
+    let str_vp_abs = compute_position::<String, ()>(
+        ElementOrVirtual::Element(&ref_str),
+        &float_str,
+        ComputePositionConfig::new(&platform)
+            .placement(Placement::Bottom)
+            .middleware(vec![Box::new(Flip::new(FlipOptions::default().detect_overflow(
+                DetectOverflowOptions::default().root_boundary(RootBoundary::Viewport),
+            )))]),
+    );
+    assert_eq!(str_vp_abs.placement, Placement::Top);
+    assert_eq!(str_vp_abs.y, 790.0);
+
+    let str_doc_abs = compute_position::<String, ()>(
+        ElementOrVirtual::Element(&ref_str),
+        &float_str,
+        ComputePositionConfig::new(&platform)
+            .placement(Placement::Bottom)
+            .middleware(vec![Box::new(Flip::new(FlipOptions::default().detect_overflow(
+                DetectOverflowOptions::default().root_boundary(RootBoundary::Document),
+            )))]),
+    );
+    assert_eq!(str_doc_abs.placement, Placement::Bottom);
+    assert_eq!(str_doc_abs.y, 870.0);
+
+    // Platform<String, ()> Strategy::Fixed: Viewport flips to Top (y=540); Document stays Bottom (y=620)
     let str_vp = compute_position::<String, ()>(
         ElementOrVirtual::Element(&ref_str),
         &float_str,
         ComputePositionConfig::new(&platform)
             .placement(Placement::Bottom)
+            .strategy(Strategy::Fixed)
             .middleware(vec![Box::new(Flip::new(FlipOptions::default().detect_overflow(
                 DetectOverflowOptions::default().root_boundary(RootBoundary::Viewport),
             )))]),
@@ -1064,6 +1119,7 @@ fn test_w0_4a_scrolled_document_root_boundary_vs_viewport_and_sentinel() {
         &float_str,
         ComputePositionConfig::new(&platform)
             .placement(Placement::Bottom)
+            .strategy(Strategy::Fixed)
             .middleware(vec![Box::new(Flip::new(FlipOptions::default().detect_overflow(
                 DetectOverflowOptions::default().root_boundary(RootBoundary::Document),
             )))]),
@@ -1099,4 +1155,209 @@ fn test_w0_4a_scrolled_document_root_boundary_vs_viewport_and_sentinel() {
         ),
         Rect::new(0.0, -250.0, 1280.0, 2000.0)
     );
+}
+
+#[test]
+fn test_strategy_absolute_offset_parent_relative_coords_and_overflow() {
+    use oxidase_floating_ui::geometry::{ElementOrWindow, OwnedElementOrWindow, Rect, Strategy};
+    use oxidase_floating_ui::types::{
+        ConvertOffsetParentRelativeRectToViewportRelativeRectArgs, Platform,
+    };
+
+    let mut doc = BaseDocument::new(DocumentConfig::default());
+    {
+        let mut vp = doc.viewport_mut();
+        vp.window_size = (1000, 800);
+        vp.hidpi_scale = 1.0;
+    }
+    let doc_root = doc.root_node().id;
+    let (ancestor_id, ref_id, float_id) = {
+        let mut mutator = doc.mutate();
+        let html = mutator.create_element(
+            QualName::new(None, ns!(), local_name!("html")),
+            vec![Attribute {
+                name: QualName::new(None, ns!(), local_name!("style")),
+                value: "width: 1000px; height: 800px; margin: 0; padding: 0; display: block;"
+                    .into(),
+            }],
+        );
+        let body = mutator.create_element(
+            QualName::new(None, ns!(), local_name!("body")),
+            vec![Attribute {
+                name: QualName::new(None, ns!(), local_name!("style")),
+                value: "width: 1000px; height: 800px; margin: 0; padding: 0; display: block;"
+                    .into(),
+            }],
+        );
+        // Positioned ancestor without explicit ID (exercises generated ox-op-* ID path on Platform<String, ()>)
+        // placed at viewport (438, 400).
+        let ancestor = mutator.create_element(
+            QualName::new(None, ns!(), local_name!("div")),
+            vec![Attribute {
+                name: QualName::new(None, ns!(), local_name!("style")),
+                value: "position: relative; left: 438px; top: 400px; width: 300px; height: 200px; display: block;"
+                    .into(),
+            }],
+        );
+        // Trigger at offsetParent-relative (2, 26) -> viewport (440, 426), size 120x36.
+        let trigger = mutator.create_element(
+            QualName::new(None, ns!(), local_name!("button")),
+            vec![
+                Attribute {
+                    name: QualName::new(None, ns!(), local_name!("id")),
+                    value: "trigger".into(),
+                },
+                Attribute {
+                    name: QualName::new(None, ns!(), local_name!("style")),
+                    value: "position: absolute; left: 2px; top: 26px; width: 120px; height: 36px; display: block;"
+                        .into(),
+                },
+            ],
+        );
+        // Absolutely positioned floating element inside the positioned ancestor.
+        let floating = mutator.create_element(
+            QualName::new(None, ns!(), local_name!("div")),
+            vec![
+                Attribute {
+                    name: QualName::new(None, ns!(), local_name!("id")),
+                    value: "floating".into(),
+                },
+                Attribute {
+                    name: QualName::new(None, ns!(), local_name!("style")),
+                    value: "position: absolute; left: 0px; top: 0px; width: 120px; height: 80px; display: block;"
+                        .into(),
+                },
+            ],
+        );
+        mutator.append_children(ancestor, &[trigger, floating]);
+        mutator.append_children(body, &[ancestor]);
+        mutator.append_children(html, &[body]);
+        mutator.append_children(doc_root, &[html]);
+        (ancestor, trigger, floating)
+    };
+
+    doc.resolve_at_time_origin();
+
+    // Verify absolute viewport geometry first: ancestor=(438,400), trigger=(440,426,120x36).
+    let ancestor_vp = doc.bounding_client_rect(ancestor_id).expect("ancestor bcr");
+    let trigger_vp = doc.bounding_client_rect(ref_id).expect("trigger bcr");
+    assert!((ancestor_vp.x - 438.0).abs() < 1e-3);
+    assert!((ancestor_vp.y - 400.0).abs() < 1e-3);
+    assert!((trigger_vp.x - 440.0).abs() < 1e-3);
+    assert!((trigger_vp.y - 426.0).abs() < 1e-3);
+
+    let platform = NativeFloatingPlatform::from_base(doc);
+    let ref_str = "trigger".to_string();
+    let float_str = "floating".to_string();
+    let offset_px = 8.0;
+    let offset_mw_node = Offset::new(OffsetOptions::Values(
+        OffsetOptionsValues::default().main_axis(offset_px),
+    ));
+    let offset_mw_str = Offset::new(OffsetOptions::Values(
+        OffsetOptionsValues::default().main_axis(offset_px),
+    ));
+
+    // 1. Platform<NodeId, ()> with Strategy::Absolute -> offsetParent-relative (x ≈ 2, y ≈ 62 + 8 = 70)
+    let node_abs = compute_position::<NodeId, ()>(
+        ElementOrVirtual::Element(&ref_id),
+        &float_id,
+        ComputePositionConfig::new(&platform)
+            .placement(Placement::BottomStart)
+            .strategy(Strategy::Absolute)
+            .middleware(vec![Box::new(offset_mw_node)]),
+    );
+    assert!(
+        (node_abs.x - 2.0).abs() < 1e-3,
+        "Expected offsetParent-relative x ≈ 2.0, got {}",
+        node_abs.x
+    );
+    assert!(
+        (node_abs.y - (62.0 + offset_px)).abs() < 1e-3,
+        "Expected offsetParent-relative y ≈ 70.0, got {}",
+        node_abs.y
+    );
+
+    // 2. Platform<String, ()> with Strategy::Absolute -> identical offsetParent-relative (x ≈ 2, y ≈ 70)
+    let str_abs = compute_position::<String, ()>(
+        ElementOrVirtual::Element(&ref_str),
+        &float_str,
+        ComputePositionConfig::new(&platform)
+            .placement(Placement::BottomStart)
+            .strategy(Strategy::Absolute)
+            .middleware(vec![Box::new(offset_mw_str.clone())]),
+    );
+    assert!(
+        (str_abs.x - 2.0).abs() < 1e-3,
+        "Expected offsetParent-relative x ≈ 2.0 on Platform<String>, got {}",
+        str_abs.x
+    );
+    assert!(
+        (str_abs.y - (62.0 + offset_px)).abs() < 1e-3,
+        "Expected offsetParent-relative y ≈ 70.0 on Platform<String>, got {}",
+        str_abs.y
+    );
+
+    // 3. Strategy::Fixed remains viewport-relative (x ≈ 440, y ≈ 462 + 8 = 470)
+    let str_fixed = compute_position::<String, ()>(
+        ElementOrVirtual::Element(&ref_str),
+        &float_str,
+        ComputePositionConfig::new(&platform)
+            .placement(Placement::BottomStart)
+            .strategy(Strategy::Fixed)
+            .middleware(vec![Box::new(offset_mw_str)]),
+    );
+    assert!((str_fixed.x - 440.0).abs() < 1e-3);
+    assert!((str_fixed.y - (462.0 + offset_px)).abs() < 1e-3);
+
+    // 4. get_offset_parent & convert_offset_parent_relative_rect_to_viewport_relative_rect exact inverse
+    let node_op = Platform::<NodeId, ()>::get_offset_parent(&platform, &float_id)
+        .expect("Platform<NodeId> offsetParent must resolve");
+    assert_eq!(node_op, OwnedElementOrWindow::Element(ancestor_id));
+
+    let str_op = Platform::<String, ()>::get_offset_parent(&platform, &float_str)
+        .expect("Platform<String> offsetParent must resolve");
+    let str_op_id = match &str_op {
+        OwnedElementOrWindow::Element(id) => {
+            assert!(
+                id.starts_with("ox-op-"),
+                "Unidentified offsetParent must receive ox-op-* ID, got {id}"
+            );
+            id.clone()
+        }
+        OwnedElementOrWindow::Window(_) => panic!("Expected positioned ancestor Element, got Window"),
+    };
+    let converted_vp = Platform::<String, ()>::convert_offset_parent_relative_rect_to_viewport_relative_rect(
+        &platform,
+        ConvertOffsetParentRelativeRectToViewportRelativeRectArgs {
+            elements: None,
+            rect: Rect::new(str_abs.x, str_abs.y, 120.0, 80.0),
+            offset_parent: Some(ElementOrWindow::Element(&str_op_id)),
+            strategy: Strategy::Absolute,
+        },
+    )
+    .expect("viewport conversion must succeed");
+    assert!((converted_vp.x - 440.0).abs() < 1e-3);
+    assert!((converted_vp.y - 470.0).abs() < 1e-3);
+
+    // 5. Flip middleware uses viewport-relative coordinates via convert_offset_parent_relative_rect_to_viewport_relative_rect:
+    //    With viewport height shrunk to 500px, floating at viewport y=462..542 overflows bottom -> flips to TopStart (y = 26 - 80 = -54).
+    {
+        let mut base = platform.document().borrow_mut();
+        base.viewport_mut().window_size = (1000, 500);
+    }
+    let str_flipped = compute_position::<String, ()>(
+        ElementOrVirtual::Element(&ref_str),
+        &float_str,
+        ComputePositionConfig::new(&platform)
+            .placement(Placement::BottomStart)
+            .strategy(Strategy::Absolute)
+            .middleware(vec![Box::new(Flip::new(FlipOptions::default()))]),
+    );
+    assert_eq!(
+        str_flipped.placement,
+        Placement::TopStart,
+        "Flip must detect viewport bottom overflow using offsetParent-to-viewport conversion"
+    );
+    assert!((str_flipped.x - 2.0).abs() < 1e-3);
+    assert!((str_flipped.y - (-54.0)).abs() < 1e-3);
 }

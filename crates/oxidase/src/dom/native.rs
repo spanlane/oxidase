@@ -61,6 +61,19 @@ fn lookup_node_id(base: &BaseDocument, id: &str) -> Option<blitz_dom::NodeId> {
         })
 }
 
+fn with_nodes_animations_suspended<R>(
+    base: &mut BaseDocument,
+    node_ids: &[blitz_dom::NodeId],
+    f: impl FnOnce(&mut BaseDocument) -> R,
+) -> R {
+    match node_ids.split_first() {
+        Some((&first, rest)) => base.with_node_animations_suspended(first, |base| {
+            with_nodes_animations_suspended(base, rest, f)
+        }),
+        None => f(base),
+    }
+}
+
 impl Document {
     /// Returns the active native Blitz document if available in current thread or Dioxus context.
     pub fn current() -> Option<Self> {
@@ -842,6 +855,113 @@ impl Document {
                     base.mutate().clear_attribute(node_id, style_qname);
                 }
             }
+            measured
+        });
+
+        (measured.0 > 0.0 || measured.1 > 0.0).then_some(measured)
+    }
+
+    /// Measures the unscaled natural border-box dimensions `(width, height)` of `target_id`
+    /// while temporarily removing the listed inline CSS properties across one or more elements
+    /// and suppressing transitions/animations, then restoring exact inline styles without
+    /// firing transitions or resize observers.
+    pub fn measure_without_style_properties(
+        &self,
+        target_id: &str,
+        clear_props: &[(&str, &[&str])],
+    ) -> Option<(f64, f64)> {
+        let base_rc = self.get_base()?;
+        let (target_node_id, contended_fallback) = {
+            let Ok(base) = base_rc.try_borrow() else {
+                return None;
+            };
+            let node_id = lookup_node_id(&base, target_id)?;
+            let node = base.get_node(node_id)?;
+            let current_w = node.unrounded_layout().size.width as f64;
+            let current_h = node.unrounded_layout().size.height as f64;
+            (
+                node_id,
+                (current_w > 0.0 || current_h > 0.0).then_some((current_w, current_h)),
+            )
+        };
+
+        let Ok(mut base) = base_rc.try_borrow_mut() else {
+            return contended_fallback;
+        };
+        base.get_node(target_node_id)?;
+
+        let mut touched_nodes = Vec::with_capacity(clear_props.len() + 1);
+        touched_nodes.push(target_node_id);
+
+        let mut resolved_clears: Vec<(blitz_dom::NodeId, &[&str])> =
+            Vec::with_capacity(clear_props.len());
+        for &(el_id, props) in clear_props {
+            if let Some(nid) = lookup_node_id(&base, el_id) {
+                if !touched_nodes.contains(&nid) {
+                    touched_nodes.push(nid);
+                }
+                resolved_clears.push((nid, props));
+            }
+        }
+
+        let saved_styles: Vec<_> = touched_nodes
+            .iter()
+            .copied()
+            .map(|nid| {
+                let saved_block = base.get_node(nid).and_then(|n| {
+                    let block = n.element_data()?.style_attribute.clone()?;
+                    block
+                        .read_with(&n.guard().read())
+                        .immutable
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    Some(block)
+                });
+                (nid, saved_block)
+            })
+            .collect();
+
+        let measured = with_nodes_animations_suspended(&mut base, &touched_nodes, |base| {
+            for &(nid, props) in &resolved_clears {
+                for &prop in props {
+                    base.remove_style_property(nid, prop);
+                }
+            }
+            for &nid in &touched_nodes {
+                base.set_style_property(nid, "transition", "none");
+                base.set_style_property(nid, "animation", "none");
+            }
+
+            base.resolve_at_frame_time();
+
+            let measured = base
+                .get_node(target_node_id)
+                .map(|n| {
+                    let s = n.unrounded_layout().size;
+                    (s.width as f64, s.height as f64)
+                })
+                .unwrap_or((0.0, 0.0));
+
+            for (nid, saved_block) in &saved_styles {
+                if let Some(node) = base.get_node_mut(*nid) {
+                    if let Some(el) = node.element_data_mut() {
+                        el.style_attribute = saved_block.clone();
+                    }
+                    node.set_restyle_hint(blitz_dom::RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
+                }
+                base.set_style_property(*nid, "transition", "none");
+                base.set_style_property(*nid, "animation", "none");
+            }
+            base.resolve_at_frame_time();
+
+            for (nid, saved_block) in &saved_styles {
+                if let Some(node) = base.get_node_mut(*nid) {
+                    if let Some(el) = node.element_data_mut() {
+                        el.style_attribute = saved_block.clone();
+                    }
+                    node.set_restyle_hint(blitz_dom::RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
+                }
+            }
+
             measured
         });
 

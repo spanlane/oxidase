@@ -413,6 +413,118 @@ impl Document {
         }
     }
 
+    /// Measures the unscaled natural border-box dimensions `(width, height)` of `target_id`
+    /// while temporarily removing the listed inline CSS properties across one or more elements
+    /// and suppressing transitions/animations, then restoring all saved inline properties and
+    /// priorities in reverse order.
+    pub fn measure_without_style_properties(
+        &self,
+        target_id: &str,
+        clear_props: &[(&str, &[&str])],
+    ) -> Option<(f64, f64)> {
+        use wasm_bindgen::JsCast;
+
+        let doc = self.doc.as_ref()?;
+        let target_el = doc.get_element_by_id(target_id)?;
+        let target_html_el = target_el.clone().dyn_into::<web_sys::HtmlElement>().ok();
+
+        let mut saved: Vec<(web_sys::CssStyleDeclaration, String, String, String)> = Vec::new();
+        let mut target_covered = false;
+
+        let save_and_set = |saved: &mut Vec<(web_sys::CssStyleDeclaration, String, String, String)>,
+                            style: &web_sys::CssStyleDeclaration,
+                            prop: &str,
+                            value: &str| {
+            let prev_val = style.get_property_value(prop).unwrap_or_default();
+            let prev_priority = style.get_property_priority(prop);
+            saved.push((style.clone(), prop.to_string(), prev_val, prev_priority));
+            let _ = style.set_property(prop, value);
+        };
+
+        for &(el_id, props) in clear_props {
+            if el_id == target_id {
+                target_covered = true;
+            }
+            let Some(el) = doc.get_element_by_id(el_id) else {
+                continue;
+            };
+            let Ok(html_el) = el.dyn_into::<web_sys::HtmlElement>() else {
+                continue;
+            };
+            let style = html_el.style();
+            save_and_set(&mut saved, &style, "transition-duration", "0s");
+            save_and_set(&mut saved, &style, "animation-name", "none");
+            for &prop in props {
+                if prop.eq_ignore_ascii_case("transition-duration")
+                    || prop.eq_ignore_ascii_case("animation-name")
+                {
+                    continue;
+                }
+                let prev_val = style.get_property_value(prop).unwrap_or_default();
+                let prev_priority = style.get_property_priority(prop);
+                saved.push((style.clone(), prop.to_string(), prev_val, prev_priority));
+                let _ = style.remove_property(prop);
+            }
+        }
+
+        if !target_covered
+            && let Some(ref html_el) = target_html_el
+        {
+            let style = html_el.style();
+            save_and_set(&mut saved, &style, "transition-duration", "0s");
+            save_and_set(&mut saved, &style, "animation-name", "none");
+        }
+
+        let (sx, sy) = web_sys::window()
+            .map(|win| compute_cumulative_transform_scale(&win, &target_el))
+            .unwrap_or((1.0, 1.0));
+        let safe_sx = if sx.is_finite() && sx > 1e-4 { sx } else { 1.0 };
+        let safe_sy = if sy.is_finite() && sy > 1e-4 { sy } else { 1.0 };
+
+        let rect = target_el.get_bounding_client_rect();
+        let rect_w = rect.width() / safe_sx;
+        let rect_h = rect.height() / safe_sy;
+
+        let (offset_w, offset_h) = target_html_el
+            .as_ref()
+            .map(|h| (h.offset_width() as f64, h.offset_height() as f64))
+            .unwrap_or((0.0, 0.0));
+
+        for (style, prop, prev_val, prev_priority) in saved.into_iter().rev() {
+            if prev_val.is_empty() {
+                let _ = style.remove_property(&prop);
+            } else {
+                let _ = style.set_property_with_priority(&prop, &prev_val, &prev_priority);
+            }
+        }
+
+        let final_w = if rect_w.is_finite() && rect_w > 0.0 && (rect_w - offset_w).abs() < 1.0 {
+            rect_w
+        } else if offset_w > 0.0 {
+            offset_w
+        } else if rect_w.is_finite() && rect_w > 0.0 {
+            rect_w
+        } else {
+            0.0
+        };
+
+        let final_h = if rect_h.is_finite() && rect_h > 0.0 && (rect_h - offset_h).abs() < 1.0 {
+            rect_h
+        } else if offset_h > 0.0 {
+            offset_h
+        } else if rect_h.is_finite() && rect_h > 0.0 {
+            rect_h
+        } else {
+            0.0
+        };
+
+        if final_w > 0.0 || final_h > 0.0 {
+            Some((final_w, final_h))
+        } else {
+            None
+        }
+    }
+
     /// Returns `true` when the element currently has a running or pending CSS animation or transition.
     pub fn is_element_animating(&self, element_id: &str) -> bool {
         let Some(doc) = self.doc.as_ref() else {

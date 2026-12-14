@@ -9,10 +9,13 @@ use blitz_dom::{BaseDocument, CopyStyleGetters, NodeId, QualName, local_name, ns
 
 use crate::detect_overflow::DetectOverflowOptions;
 use crate::error::{Error, Result};
-use crate::geometry::{Coords, Dimensions, ElementOrVirtual, ElementRects, Rect, SideObject};
+use crate::geometry::{
+    Coords, Dimensions, ElementOrVirtual, ElementOrWindow, ElementRects, OwnedElementOrWindow,
+    Rect, SideObject, Strategy,
+};
 use crate::types::{
-    Boundary, FloatingPlatform, GetClippingRectArgs, GetElementRectsArgs, MiddlewareState,
-    Platform, RootBoundary,
+    Boundary, ConvertOffsetParentRelativeRectToViewportRelativeRectArgs, FloatingPlatform,
+    GetClippingRectArgs, GetElementRectsArgs, MiddlewareState, Platform, RootBoundary,
 };
 
 static GENERATED_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -114,6 +117,57 @@ pub fn is_fixed_position_node(base: &BaseDocument, node_id: NodeId) -> bool {
     };
     node.primary_styles()
         .is_some_and(|styles| format!("{:?}", styles.clone_position()) == "Fixed")
+}
+
+/// Checks whether a node acts as the root/viewport offset parent (`html`, `body`, or document root).
+fn is_root_offset_parent_node(base: &BaseDocument, node: &blitz_dom::Node) -> bool {
+    if node.id == base.root_node().id || node.is_root_element() {
+        return true;
+    }
+    node.element_data().is_some_and(|el| {
+        el.name.local == local_name!("html") || el.name.local == local_name!("body")
+    })
+}
+
+/// Checks whether a node is CSS positioned (`position != static`).
+fn is_positioned_node(node: &blitz_dom::Node) -> bool {
+    node.primary_styles()
+        .is_some_and(|styles| format!("{:?}", styles.clone_position()) != "Static")
+}
+
+/// Resolves the nearest non-root positioned offset parent `NodeId` for a native node.
+/// Returns `None` when the offset parent is the document root (`html`/`body`/viewport).
+pub fn get_node_offset_parent(base: &BaseDocument, node_id: NodeId) -> Option<NodeId> {
+    let mut current = base.get_node(node_id)?;
+    while let Some(parent) = current.offset_parent() {
+        if is_root_offset_parent_node(base, parent) {
+            return None;
+        }
+        if is_positioned_node(parent) {
+            return Some(parent.id);
+        }
+        current = parent;
+    }
+    None
+}
+
+/// Computes the `(dx, dy)` offset translating offsetParent-relative coordinates to viewport coordinates.
+/// - For a non-root positioned offset parent: `parent_rect.{x,y} + border.{left,top} - scroll.{x,y}`.
+/// - For root/viewport (`None`): `(-viewport_scroll.x, -viewport_scroll.y)`.
+fn offset_parent_viewport_offset(base: &BaseDocument, offset_parent: Option<NodeId>) -> (f64, f64) {
+    if let Some(parent_id) = offset_parent
+        && let Some(parent_rect) = measure_node_rect(base, parent_id)
+        && let Some(parent_node) = base.get_node(parent_id)
+    {
+        let border = parent_node.final_layout().border;
+        let scroll = parent_node.scroll_offset();
+        return (
+            parent_rect.x + border.left as f64 - scroll.x,
+            parent_rect.y + border.top as f64 - scroll.y,
+        );
+    }
+    let scroll = base.viewport_scroll();
+    (-scroll.x, -scroll.y)
 }
 
 /// Collects all scrollable/clipping ancestor `NodeId`s in traversal order.
@@ -321,18 +375,57 @@ impl NativeFloatingPlatform {
         self.generated_nodes.borrow().get(id).copied()
     }
 
-    /// Measures element rects given native `NodeId`s.
-    pub fn get_element_rects_by_node_id(
+    fn get_or_assign_element_id(&self, nid: NodeId, prefix: &str) -> Option<String> {
+        let explicit_id = {
+            let base = self.doc.try_borrow().ok()?;
+            base.get_node(nid)
+                .and_then(|n| n.element_data())
+                .and_then(|el| el.id.as_ref())
+                .filter(|id| !id.is_empty())
+                .map(|id| id.to_string())
+        };
+        if let Some(explicit) = explicit_id {
+            return Some(explicit);
+        }
+        let mut gen_ids = self.generated_ids.borrow_mut();
+        if let Some(existing) = gen_ids.get(&nid) {
+            return Some(existing.clone());
+        }
+        let gen_id = format!(
+            "{prefix}-{}",
+            GENERATED_ID_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        gen_ids.insert(nid, gen_id.clone());
+        self.generated_nodes.borrow_mut().insert(gen_id.clone(), nid);
+        if let Ok(mut base) = self.doc.try_borrow_mut() {
+            base.mutate().set_attribute(
+                nid,
+                QualName::new(None, ns!(), local_name!("id")),
+                &gen_id,
+            );
+        }
+        Some(gen_id)
+    }
+
+    /// Measures element rects given native `NodeId`s for the requested positioning [`Strategy`].
+    pub fn get_element_rects_by_node_id_with_strategy(
         &self,
         reference: NodeId,
         floating: NodeId,
+        strategy: Strategy,
     ) -> Result<ElementRects> {
         let base = self.doc.try_borrow().map_err(|_| {
             Error::Unsupported("Document currently mutably borrowed".to_string())
         })?;
-        let ref_rect = measure_node_rect(&base, reference).ok_or_else(|| {
+        let mut ref_rect = measure_node_rect(&base, reference).ok_or_else(|| {
             Error::Unsupported(format!("Could not measure reference node {:?}", reference))
         })?;
+        if strategy == Strategy::Absolute {
+            let offset_parent = get_node_offset_parent(&base, floating);
+            let (dx, dy) = offset_parent_viewport_offset(&base, offset_parent);
+            ref_rect.x -= dx;
+            ref_rect.y -= dy;
+        }
         let floating_dim = get_node_dimensions(&base, floating).ok_or_else(|| {
             Error::Unsupported(format!(
                 "Could not get dimensions for floating node {:?}",
@@ -344,6 +437,15 @@ impl NativeFloatingPlatform {
             reference: ref_rect,
             floating: Rect::new(0.0, 0.0, floating_dim.width, floating_dim.height),
         })
+    }
+
+    /// Measures element rects given native `NodeId`s (viewport-relative `Strategy::Fixed`).
+    pub fn get_element_rects_by_node_id(
+        &self,
+        reference: NodeId,
+        floating: NodeId,
+    ) -> Result<ElementRects> {
+        self.get_element_rects_by_node_id_with_strategy(reference, floating, Strategy::Fixed)
     }
 
     /// Returns layout dimensions for a native node.
@@ -561,17 +663,25 @@ impl Platform<NodeId, ()> for NativeFloatingPlatform {
         let ref_node = match args.reference {
             ElementOrVirtual::Element(nid) => nid,
             ElementOrVirtual::VirtualElement(v) => {
-                let r = v.get_bounding_client_rect();
+                let mut r: Rect = v.get_bounding_client_rect().into();
+                if args.strategy == Strategy::Absolute
+                    && let Ok(base) = self.doc.try_borrow()
+                {
+                    let offset_parent = get_node_offset_parent(&base, *args.floating);
+                    let (dx, dy) = offset_parent_viewport_offset(&base, offset_parent);
+                    r.x -= dx;
+                    r.y -= dy;
+                }
                 let dim = self
                     .get_dimensions_by_node_id(*args.floating)
                     .unwrap_or_default();
                 return ElementRects {
-                    reference: r.into(),
+                    reference: r,
                     floating: Rect::new(0.0, 0.0, dim.width, dim.height),
                 };
             }
         };
-        self.get_element_rects_by_node_id(*ref_node, *args.floating)
+        self.get_element_rects_by_node_id_with_strategy(*ref_node, *args.floating, args.strategy)
             .unwrap_or_else(|_| ElementRects {
                 reference: Rect::default(),
                 floating: Rect::default(),
@@ -640,6 +750,35 @@ impl Platform<NodeId, ()> for NativeFloatingPlatform {
         Some(self.get_scale_by_node_id(*element))
     }
 
+    fn get_offset_parent(&self, element: &NodeId) -> Option<OwnedElementOrWindow<NodeId, ()>> {
+        let base = self.doc.try_borrow().ok()?;
+        match get_node_offset_parent(&base, *element) {
+            Some(parent_id) => Some(OwnedElementOrWindow::Element(parent_id)),
+            None => Some(OwnedElementOrWindow::Window(())),
+        }
+    }
+
+    fn convert_offset_parent_relative_rect_to_viewport_relative_rect(
+        &self,
+        args: ConvertOffsetParentRelativeRectToViewportRelativeRectArgs<NodeId, ()>,
+    ) -> Option<Rect> {
+        if args.strategy == Strategy::Fixed {
+            return Some(args.rect);
+        }
+        let base = self.doc.try_borrow().ok()?;
+        let parent_id = match args.offset_parent {
+            Some(ElementOrWindow::Element(&nid)) => Some(nid),
+            _ => None,
+        };
+        let (dx, dy) = offset_parent_viewport_offset(&base, parent_id);
+        Some(Rect::new(
+            args.rect.x + dx,
+            args.rect.y + dy,
+            args.rect.width,
+            args.rect.height,
+        ))
+    }
+
     fn get_document_element(&self, _element: &NodeId) -> Option<NodeId> {
         let base = self.doc.try_borrow().ok()?;
         Some(
@@ -663,21 +802,36 @@ impl Platform<String, ()> for NativeFloatingPlatform {
         let ref_id = match args.reference {
             ElementOrVirtual::Element(id) => id,
             ElementOrVirtual::VirtualElement(v) => {
-                let r = v.get_bounding_client_rect();
+                let mut r: Rect = v.get_bounding_client_rect().into();
+                if args.strategy == Strategy::Absolute
+                    && let Some(floating_nid) = self.get_element_by_id(args.floating)
+                    && let Ok(base) = self.doc.try_borrow()
+                {
+                    let offset_parent = get_node_offset_parent(&base, floating_nid);
+                    let (dx, dy) = offset_parent_viewport_offset(&base, offset_parent);
+                    r.x -= dx;
+                    r.y -= dy;
+                }
                 let dim =
                     FloatingPlatform::get_dimensions(self, args.floating).unwrap_or_default();
                 return ElementRects {
-                    reference: r.into(),
+                    reference: r,
                     floating: Rect::new(0.0, 0.0, dim.width, dim.height),
                 };
             }
         };
-        FloatingPlatform::get_element_rects(self, ref_id, args.floating).unwrap_or_else(|_| {
-            ElementRects {
-                reference: Rect::default(),
-                floating: Rect::default(),
-            }
-        })
+        let default_rects = || ElementRects {
+            reference: Rect::default(),
+            floating: Rect::default(),
+        };
+        let Some(ref_node) = self.get_element_by_id(ref_id) else {
+            return default_rects();
+        };
+        let Some(floating_node) = self.get_element_by_id(args.floating) else {
+            return default_rects();
+        };
+        self.get_element_rects_by_node_id_with_strategy(ref_node, floating_node, args.strategy)
+            .unwrap_or_else(|_| default_rects())
     }
 
     fn get_clipping_rect(&self, args: GetClippingRectArgs<String>) -> Rect {
@@ -692,6 +846,41 @@ impl Platform<String, ()> for NativeFloatingPlatform {
 
     fn get_dimensions(&self, element: &String) -> Dimensions {
         FloatingPlatform::get_dimensions(self, element).unwrap_or_default()
+    }
+
+    fn get_offset_parent(&self, element: &String) -> Option<OwnedElementOrWindow<String, ()>> {
+        let node_id = self.get_element_by_id(element)?;
+        let parent_nid = {
+            let base = self.doc.try_borrow().ok()?;
+            get_node_offset_parent(&base, node_id)
+        };
+        match parent_nid {
+            Some(pid) => self
+                .get_or_assign_element_id(pid, "ox-op")
+                .map(OwnedElementOrWindow::Element),
+            None => Some(OwnedElementOrWindow::Window(())),
+        }
+    }
+
+    fn convert_offset_parent_relative_rect_to_viewport_relative_rect(
+        &self,
+        args: ConvertOffsetParentRelativeRectToViewportRelativeRectArgs<String, ()>,
+    ) -> Option<Rect> {
+        if args.strategy == Strategy::Fixed {
+            return Some(args.rect);
+        }
+        let parent_id = match args.offset_parent {
+            Some(ElementOrWindow::Element(id)) => self.get_element_by_id(id),
+            _ => None,
+        };
+        let base = self.doc.try_borrow().ok()?;
+        let (dx, dy) = offset_parent_viewport_offset(&base, parent_id);
+        Some(Rect::new(
+            args.rect.x + dx,
+            args.rect.y + dy,
+            args.rect.width,
+            args.rect.height,
+        ))
     }
 
     fn get_document_element(&self, _element: &String) -> Option<String> {

@@ -8,12 +8,12 @@ use web_sys::{CssStyleDeclaration, Document, Element, HtmlElement, Window};
 use crate::detect_overflow::DetectOverflowOptions;
 use crate::error::{Error, Result};
 use crate::geometry::{
-    Coords, Dimensions, ElementOrVirtual, ElementRects, OwnedElementOrWindow, Rect, SideObject,
-    Strategy,
+    Coords, Dimensions, ElementOrVirtual, ElementOrWindow, ElementRects, OwnedElementOrWindow,
+    Rect, SideObject, Strategy,
 };
 use crate::types::{
-    Boundary, FloatingPlatform, GetClippingRectArgs, GetElementRectsArgs, MiddlewareState,
-    Platform, RootBoundary,
+    Boundary, ConvertOffsetParentRelativeRectToViewportRelativeRectArgs, FloatingPlatform,
+    GetClippingRectArgs, GetElementRectsArgs, MiddlewareState, Platform, RootBoundary,
 };
 
 static GENERATED_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -445,6 +445,33 @@ pub fn get_clipping_rect(element: &Element, boundary: Boundary<String>) -> Resul
     get_clipping_rect_with_root_boundary(element, boundary, RootBoundary::Viewport)
 }
 
+fn is_root_offset_parent_element(element: &Element) -> bool {
+    matches!(element.tag_name().to_lowercase().as_str(), "html" | "body")
+}
+
+fn viewport_scroll() -> (f64, f64) {
+    get_window()
+        .map(|w| (w.scroll_x().unwrap_or(0.0), w.scroll_y().unwrap_or(0.0)))
+        .unwrap_or((0.0, 0.0))
+}
+
+fn offset_parent_viewport_offset(offset_parent: Option<&Element>) -> (f64, f64) {
+    if let Some(parent) = offset_parent.filter(|p| !is_root_offset_parent_element(p)) {
+        let parent_rect = parent.get_bounding_client_rect();
+        let scroll_x = parent.scroll_left() as f64;
+        let scroll_y = parent.scroll_top() as f64;
+        let client_left = parent.client_left() as f64;
+        let client_top = parent.client_top() as f64;
+        (
+            parent_rect.left() + client_left - scroll_x,
+            parent_rect.top() + client_top - scroll_y,
+        )
+    } else {
+        let (scroll_x, scroll_y) = viewport_scroll();
+        (-scroll_x, -scroll_y)
+    }
+}
+
 /// Measures element rects for positioning.
 pub fn get_element_rects(
     reference: &Element,
@@ -454,33 +481,19 @@ pub fn get_element_rects(
     let ref_dom_rect = reference.get_bounding_client_rect();
     let floating_dim = get_element_dimensions(floating)?;
 
-    let offset_parent = get_offset_parent(floating);
-    let reference_rect = if let Some(parent) = offset_parent {
-        let parent_rect = parent.get_bounding_client_rect();
-        let scroll_x = parent.scroll_left() as f64;
-        let scroll_y = parent.scroll_top() as f64;
-        let client_left = parent.client_left() as f64;
-        let client_top = parent.client_top() as f64;
-
-        if strategy == Strategy::Fixed {
-            Rect::new(
-                ref_dom_rect.left(),
-                ref_dom_rect.top(),
-                ref_dom_rect.width(),
-                ref_dom_rect.height(),
-            )
-        } else {
-            Rect::new(
-                ref_dom_rect.left() - parent_rect.left() - client_left + scroll_x,
-                ref_dom_rect.top() - parent_rect.top() - client_top + scroll_y,
-                ref_dom_rect.width(),
-                ref_dom_rect.height(),
-            )
-        }
-    } else {
+    let reference_rect = if strategy == Strategy::Fixed {
         Rect::new(
             ref_dom_rect.left(),
             ref_dom_rect.top(),
+            ref_dom_rect.width(),
+            ref_dom_rect.height(),
+        )
+    } else {
+        let offset_parent = get_offset_parent(floating);
+        let (dx, dy) = offset_parent_viewport_offset(offset_parent.as_ref());
+        Rect::new(
+            ref_dom_rect.left() - dx,
+            ref_dom_rect.top() - dy,
             ref_dom_rect.width(),
             ref_dom_rect.height(),
         )
@@ -622,10 +635,16 @@ impl Platform<Element, Window> for WebFloatingPlatform {
         let ref_el = match args.reference {
             ElementOrVirtual::Element(e) => e,
             ElementOrVirtual::VirtualElement(v) => {
-                let r = v.get_bounding_client_rect();
+                let mut r: Rect = v.get_bounding_client_rect().into();
+                if args.strategy == Strategy::Absolute {
+                    let offset_parent = get_offset_parent(args.floating);
+                    let (dx, dy) = offset_parent_viewport_offset(offset_parent.as_ref());
+                    r.x -= dx;
+                    r.y -= dy;
+                }
                 let dim = get_element_dimensions(args.floating).unwrap_or_default();
                 return ElementRects {
-                    reference: r.into(),
+                    reference: r,
                     floating: Rect::new(0.0, 0.0, dim.width, dim.height),
                 };
             }
@@ -667,7 +686,32 @@ impl Platform<Element, Window> for WebFloatingPlatform {
         &self,
         element: &Element,
     ) -> Option<OwnedElementOrWindow<Element, Window>> {
-        get_offset_parent(element).map(OwnedElementOrWindow::Element)
+        match get_offset_parent(element) {
+            Some(parent) if !is_root_offset_parent_element(&parent) => {
+                Some(OwnedElementOrWindow::Element(parent))
+            }
+            _ => get_window().ok().map(OwnedElementOrWindow::Window),
+        }
+    }
+
+    fn convert_offset_parent_relative_rect_to_viewport_relative_rect(
+        &self,
+        args: ConvertOffsetParentRelativeRectToViewportRelativeRectArgs<Element, Window>,
+    ) -> Option<Rect> {
+        if args.strategy == Strategy::Fixed {
+            return Some(args.rect);
+        }
+        let parent = match args.offset_parent {
+            Some(ElementOrWindow::Element(el)) => Some(el),
+            _ => None,
+        };
+        let (dx, dy) = offset_parent_viewport_offset(parent);
+        Some(Rect::new(
+            args.rect.x + dx,
+            args.rect.y + dy,
+            args.rect.width,
+            args.rect.height,
+        ))
     }
 
     fn get_document_element(&self, _element: &Element) -> Option<Element> {
@@ -688,11 +732,19 @@ impl Platform<String, ()> for WebFloatingPlatform {
         let ref_id = match args.reference {
             ElementOrVirtual::Element(id) => id,
             ElementOrVirtual::VirtualElement(v) => {
-                let r = v.get_bounding_client_rect();
+                let mut r: Rect = v.get_bounding_client_rect().into();
+                if args.strategy == Strategy::Absolute
+                    && let Ok(floating_el) = get_element_by_id(args.floating)
+                {
+                    let offset_parent = get_offset_parent(&floating_el);
+                    let (dx, dy) = offset_parent_viewport_offset(offset_parent.as_ref());
+                    r.x -= dx;
+                    r.y -= dy;
+                }
                 let dim =
                     FloatingPlatform::get_dimensions(self, args.floating).unwrap_or_default();
                 return ElementRects {
-                    reference: r.into(),
+                    reference: r,
                     floating: Rect::new(0.0, 0.0, dim.width, dim.height),
                 };
             }
@@ -724,6 +776,47 @@ impl Platform<String, ()> for WebFloatingPlatform {
 
     fn get_dimensions(&self, element: &String) -> Dimensions {
         FloatingPlatform::get_dimensions(self, element).unwrap_or_default()
+    }
+
+    fn get_offset_parent(&self, element: &String) -> Option<OwnedElementOrWindow<String, ()>> {
+        let el = get_element_by_id(element).ok()?;
+        match get_offset_parent(&el) {
+            Some(parent) if !is_root_offset_parent_element(&parent) => {
+                let id = parent.id();
+                let resolved_id = if id.is_empty() {
+                    let gen_id = format!(
+                        "ox-op-{}",
+                        GENERATED_ID_COUNTER.fetch_add(1, Ordering::Relaxed)
+                    );
+                    parent.set_id(&gen_id);
+                    gen_id
+                } else {
+                    id
+                };
+                Some(OwnedElementOrWindow::Element(resolved_id))
+            }
+            _ => Some(OwnedElementOrWindow::Window(())),
+        }
+    }
+
+    fn convert_offset_parent_relative_rect_to_viewport_relative_rect(
+        &self,
+        args: ConvertOffsetParentRelativeRectToViewportRelativeRectArgs<String, ()>,
+    ) -> Option<Rect> {
+        if args.strategy == Strategy::Fixed {
+            return Some(args.rect);
+        }
+        let parent = match args.offset_parent {
+            Some(ElementOrWindow::Element(id)) => get_element_by_id(id).ok(),
+            _ => None,
+        };
+        let (dx, dy) = offset_parent_viewport_offset(parent.as_ref());
+        Some(Rect::new(
+            args.rect.x + dx,
+            args.rect.y + dy,
+            args.rect.width,
+            args.rect.height,
+        ))
     }
 
     fn get_document_element(&self, _element: &String) -> Option<String> {
