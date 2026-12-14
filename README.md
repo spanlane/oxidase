@@ -813,11 +813,11 @@ Beyond `bind_js!` and `use_watcher`, `oxidase` exposes a unified cross-host runt
 ### Feature Flags
 
 - `default = []`: Compiles for Web (`wasm32`) using `web-sys`/`js-sys`/`wasm-bindgen`, or headless mock backends on non-`wasm32` targets for unit testing.
-- `native`: Enables the native desktop backend on non-`wasm32` targets (`blitz-dom`, `blitz-shell`, `blitz-traits`, `anyrender_vello`, `dioxus-native`, and `oxidase-floating-ui/native`).
+- `native`: Enables the native desktop backend on non-`wasm32` targets (`blitz-dom`, `blitz-traits`, `anyrender_vello`, `dioxus-native`, and `oxidase-floating-ui/native`).
 
 ```toml
 [dependencies]
-oxidase = { version = "0.4.15", features = ["native"] }
+oxidase = { version = "0.4.16", features = ["native"] }
 ```
 
 ### Bootstrap (`#[oxidase::main]`)
@@ -839,27 +839,13 @@ fn App() -> Element {
 }
 ```
 
-When enabling `features = ["native"]`, pin the SpanLane Blitz and Stylo forks in your workspace-root `Cargo.toml`:
+When enabling `features = ["native"]`, pin the SpanLane Blitz fork in your workspace-root `Cargo.toml`:
 
 ```toml
 [patch.crates-io]
-blitz-shell = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.14" }
-blitz-dom = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.14" }
-blitz-traits = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.14" }
-blitz-paint = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.14" }
-dioxus-native = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.14" }
-dioxus-native-dom = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.14" }
-stylo = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
-stylo_traits = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
-stylo_atoms = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
-stylo_static_prefs = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
-stylo_dom = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
-selectors = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
-servo_arc = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
-stylo_malloc_size_of = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
-to_shmem = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
-to_shmem_derive = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
-stylo_derive = { git = "https://github.com/spanlane/stylo.git", tag = "spanlane-stylo-v0.25.0-dogfood.1" }
+blitz-dom = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.15" }
+blitz-traits = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.15" }
+dioxus-native = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.15" }
 ```
 
 ### Exported Runtime Modules
