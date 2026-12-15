@@ -285,7 +285,7 @@ impl Document {
         ))
     }
 
-    /// Measures the unscaled natural `height: auto` border-box height of an element, restoring any inline `height` property immediately.
+    /// Measures the unscaled natural `height: auto` border-box height of an element, suspending transitions/animations and restoring all inline properties immediately.
     pub fn measure_auto_height(&self, element_id: &str) -> Option<f64> {
         use wasm_bindgen::JsCast;
 
@@ -300,9 +300,24 @@ impl Document {
 
         let style = html_el.style();
         let prev_height = style.get_property_value("height").unwrap_or_default();
-        let prev_priority = style.get_property_priority("height");
+        let prev_height_priority = style.get_property_priority("height");
+        let prev_transition_duration = style
+            .get_property_value("transition-duration")
+            .unwrap_or_default();
+        let prev_transition_duration_priority = style.get_property_priority("transition-duration");
+        let prev_transition_delay = style
+            .get_property_value("transition-delay")
+            .unwrap_or_default();
+        let prev_transition_delay_priority = style.get_property_priority("transition-delay");
+        let prev_animation_name = style
+            .get_property_value("animation-name")
+            .unwrap_or_default();
+        let prev_animation_name_priority = style.get_property_priority("animation-name");
 
-        let _ = style.set_property("height", "auto");
+        let _ = style.set_property_with_priority("transition-duration", "0s", "important");
+        let _ = style.set_property_with_priority("transition-delay", "0s", "important");
+        let _ = style.set_property_with_priority("animation-name", "none", "important");
+        let _ = style.set_property_with_priority("height", "auto", "important");
 
         let sy = web_sys::window()
             .map(|win| compute_cumulative_transform_scale(&win, &el).1)
@@ -315,7 +330,40 @@ impl Document {
         if prev_height.is_empty() {
             let _ = style.remove_property("height");
         } else {
-            let _ = style.set_property_with_priority("height", &prev_height, &prev_priority);
+            let _ = style.set_property_with_priority("height", &prev_height, &prev_height_priority);
+        }
+
+        // Flush style/layout synchronously while transition-duration: 0s and transition-delay: 0s are still active.
+        let _ = html_el.offset_height();
+
+        if prev_transition_duration.is_empty() {
+            let _ = style.remove_property("transition-duration");
+        } else {
+            let _ = style.set_property_with_priority(
+                "transition-duration",
+                &prev_transition_duration,
+                &prev_transition_duration_priority,
+            );
+        }
+
+        if prev_transition_delay.is_empty() {
+            let _ = style.remove_property("transition-delay");
+        } else {
+            let _ = style.set_property_with_priority(
+                "transition-delay",
+                &prev_transition_delay,
+                &prev_transition_delay_priority,
+            );
+        }
+
+        if prev_animation_name.is_empty() {
+            let _ = style.remove_property("animation-name");
+        } else {
+            let _ = style.set_property_with_priority(
+                "animation-name",
+                &prev_animation_name,
+                &prev_animation_name_priority,
+            );
         }
 
         if rect_h.is_finite() && rect_h > 0.0 && (rect_h - offset_h).abs() < 1.0 {
