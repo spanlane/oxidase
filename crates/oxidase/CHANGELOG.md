@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.17](https://github.com/spanlane/oxidase/compare/oxidase-v0.4.16...oxidase-v0.4.17) - 2026-12-15
+
+### Fixed
+
+- *(dom/web)* suspend transitions and animations during measure_auto_height
+
 ## [0.4.14](https://github.com/spanlane/oxidase/compare/oxidase-v0.4.13...oxidase-v0.4.14) - 2026-12-12
 
 ### Added
