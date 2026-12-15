@@ -985,7 +985,7 @@ impl Element {
                     let el = node.element_data()?;
                     if let Some(input) = el.text_input_data() {
                         let text = input.editor.raw_text();
-                        let range = input.editor.raw_selection().text_range();
+                        let range = input.editor.selection_range();
                         return Some((
                             byte_to_utf16(text, range.start),
                             byte_to_utf16(text, range.end),
@@ -1001,7 +1001,7 @@ impl Element {
                 }
                 let input = base.get_node(*node_id)?.element_data()?.text_input_data()?;
                 let text = input.editor.raw_text();
-                let range = input.editor.raw_selection().text_range();
+                let range = input.editor.selection_range();
                 Some((
                     byte_to_utf16(text, range.start),
                     byte_to_utf16(text, range.end),
@@ -1052,7 +1052,7 @@ impl Element {
                     return Err(HostError::Unsupported("Element is not a text input".into()));
                 }
                 base.with_text_input(*node_id, |mut driver| {
-                    let text = driver.editor.raw_text().to_string();
+                    let text = driver.editor().raw_text().to_string();
                     let start_byte = utf16_to_byte(&text, start);
                     let end_byte = utf16_to_byte(&text, start.max(end));
                     driver.select_byte_range(start_byte, end_byte);
@@ -1116,7 +1116,7 @@ impl Element {
                     return Err(HostError::Unsupported("Element is not a text input".into()));
                 }
                 base.with_text_input(*node_id, |mut driver| {
-                    let len = driver.editor.raw_text().len();
+                    let len = driver.editor().raw_text().len();
                     driver.select_byte_range(0, len);
                 });
                 crate::frame::native::request_host_redraw();

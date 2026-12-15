@@ -817,7 +817,7 @@ Beyond `bind_js!` and `use_watcher`, `oxidase` exposes a unified cross-host runt
 
 ```toml
 [dependencies]
-oxidase = { version = "0.4.16", features = ["native"] }
+oxidase = { version = "0.4.17", features = ["native"] }
 ```
 
 ### Bootstrap (`#[oxidase::main]`)
@@ -843,9 +843,9 @@ When enabling `features = ["native"]`, pin the SpanLane Blitz fork in your works
 
 ```toml
 [patch.crates-io]
-blitz-dom = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.15" }
-blitz-traits = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.15" }
-dioxus-native = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.15" }
+blitz-dom = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.16" }
+blitz-traits = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.16" }
+dioxus-native = { git = "https://github.com/spanlane/blitz.git", tag = "spanlane-main-v0.3.16" }
 ```
 
 ### Exported Runtime Modules

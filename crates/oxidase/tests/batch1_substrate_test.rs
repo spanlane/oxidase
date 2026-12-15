@@ -338,7 +338,10 @@ mod native_tests {
                 .get_node(input_nid)
                 .and_then(|n| n.element_data())
                 .and_then(|el| el.text_input_data())
-                .map(|ti| ti.editor.raw_selection().text_range());
+                .map(|ti| {
+                    let r = ti.editor.selection_range();
+                    r.start..r.end
+                });
             assert_eq!(raw_range, Some(1..8));
         }
 
@@ -353,7 +356,10 @@ mod native_tests {
                 .get_node(input_nid)
                 .and_then(|n| n.element_data())
                 .and_then(|el| el.text_input_data())
-                .map(|ti| ti.editor.raw_selection().text_range());
+                .map(|ti| {
+                    let r = ti.editor.selection_range();
+                    r.start..r.end
+                });
             assert_eq!(raw_range, Some(5..9));
         }
 
